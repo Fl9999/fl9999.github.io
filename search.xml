@@ -27039,6 +27039,105 @@ width: 20%;
       </tags>
   </entry>
   <entry>
+    <title>Loki 部署使用</title>
+    <url>/20260416162300/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><p>Loki 是 Grafana 体系里的日志聚合系统，设计思路和 Prometheus 很像，但处理对象是日志。它和传统全文检索型日志系统的最大区别是： <strong>默认只索引标签（labels），不索引整条日志正文</strong> ，所以存储成本通常更低，扩展性也更好，特别适合 Kubernetes、Docker、主机系统日志、应用日志统一汇聚场景。</p>
+<p>截至 2026-04-16，Promtail 已经 EOL，新的采集端优先建议使用 <strong>Grafana Alloy</strong> ；另外，Loki 本身不内置认证层，生产环境应放在 Nginx 等反向代理或网关之后。</p>
+<p>它的典型链路是：</p>
+<p><strong>日志源 → 采集器（Alloy） → Loki → Grafana 查询与展示</strong></p>
+<p>其中：</p>
+<ul>
+<li><strong>Loki</strong> 负责接收、压缩、存储、查询日志。</li>
+<li><strong>Alloy</strong> 负责在主机或 K8s 节点上收集日志、打标签、做预处理，再推送到 Loki。</li>
+<li><strong>Grafana</strong> 负责可视化、检索、告警。</li>
+</ul>
+<p>Loki 核心架构逻辑上常见有这些组件：</p>
+<ul>
+<li><strong>Distributor</strong> ：接收写入请求</li>
+<li><strong>Ingester</strong> ：缓存并写入日志块</li>
+<li><strong>Querier</strong> ：执行查询</li>
+<li><strong>Query Frontend</strong> ：查询拆分与缓存</li>
+<li><strong>Compactor</strong> ：压缩、整理、保留策略</li>
+<li><strong>Index &#x2F; Storage</strong> ：索引和日志对象存储</li>
+</ul>
+<p><strong>标签设计建议</strong></p>
+<p>Loki 的性能很大程度取决于标签设计，因此标签设计非常关键。</p>
+<p><strong>建议保留低基数标签</strong> ：</p>
+<ul>
+<li><strong>job</strong></li>
+<li><strong>host</strong></li>
+<li><strong>env</strong></li>
+<li><strong>app</strong></li>
+<li><strong>namespace</strong></li>
+<li><strong>pod</strong></li>
+<li><strong>container</strong></li>
+</ul>
+<p><strong>不要把高基数内容做成标签</strong> ：</p>
+<ul>
+<li><strong>user_id</strong></li>
+<li><strong>request_id</strong></li>
+<li><strong>trace_id</strong></li>
+<li><strong>URL 全路径</strong></li>
+<li><strong>错误详情</strong></li>
+<li><strong>SQL 文本</strong></li>
+</ul>
+<p>官方文档强调 labels 是 Loki 的核心组织方式，但标签过多、基数过高会带来性能和成本问题。</p>
+<h1 id="Docker-Compose-部署示例"><a href="#Docker-Compose-部署示例" class="headerlink" title="Docker Compose 部署示例"></a>Docker Compose 部署示例</h1><ul>
+<li>Loki version 3.7.1</li>
+<li>alloy, version v1.15.1</li>
+</ul>
+<figure class="highlight yaml"><figcaption><span>docker-compose.yaml</span></figcaption><table><tr><td class="code"><pre><span class="line"><span class="attr">services:</span></span><br><span class="line">  <span class="attr">loki:</span></span><br><span class="line">    <span class="attr">image:</span> <span class="string">grafana/loki:latest</span></span><br><span class="line">    <span class="attr">command:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&#x27;-config.file=/etc/loki/config.yaml&#x27;</span>    </span><br><span class="line">    <span class="attr">ports:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;3100:3100&quot;</span></span><br><span class="line">    <span class="attr">volumes:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;./config/loki/:/etc/loki/:ro&quot;</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;./data/loki/:/data/loki&quot;</span></span><br><span class="line"></span><br><span class="line">  <span class="attr">grafana:</span></span><br><span class="line">    <span class="attr">image:</span> <span class="string">grafana/grafana</span></span><br><span class="line">    <span class="attr">ports:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;3000:3000&quot;</span></span><br><span class="line">    <span class="attr">volumes:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;./config/grafana/:/etc/grafana/&quot;</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;./data/grafana/:/var/lib/grafana/&quot;</span></span><br><span class="line"></span><br><span class="line"></span><br><span class="line">  <span class="attr">alloy:</span></span><br><span class="line">    <span class="attr">image:</span> <span class="string">grafana/alloy</span></span><br><span class="line">    <span class="attr">container_name:</span> <span class="string">alloy</span></span><br><span class="line">    <span class="attr">restart:</span> <span class="string">unless-stopped</span></span><br><span class="line">    <span class="attr">ports:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;12345:12345&quot;</span></span><br><span class="line">    <span class="attr">command:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">run</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">--server.http.listen-addr=0.0.0.0:12345</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">--storage.path=/var/lib/alloy/data</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">/etc/alloy/config.alloy</span></span><br><span class="line">    <span class="attr">volumes:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">./config/alloy/:/etc/alloy/:ro</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">./data/alloy/:/var/lib/alloy/data</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">/var/run/docker.sock:/var/run/docker.sock</span></span><br></pre></td></tr></table></figure>
+
+<p>主配置文件 <code>/etc/loki/config.yaml</code> 内容参考：</p>
+<figure class="highlight yaml"><figcaption><span>/etc/loki/config.yaml</span></figcaption><table><tr><td class="code"><pre><span class="line"><span class="attr">auth_enabled:</span> <span class="literal">false</span></span><br><span class="line"></span><br><span class="line"><span class="attr">server:</span></span><br><span class="line">  <span class="attr">http_listen_port:</span> <span class="number">3100</span></span><br><span class="line"></span><br><span class="line"><span class="attr">common:</span></span><br><span class="line">  <span class="attr">path_prefix:</span> <span class="string">/loki</span></span><br><span class="line">  <span class="attr">replication_factor:</span> <span class="number">1</span></span><br><span class="line">  <span class="attr">ring:</span></span><br><span class="line">    <span class="attr">kvstore:</span></span><br><span class="line">      <span class="attr">store:</span> <span class="string">inmemory</span></span><br><span class="line"></span><br><span class="line"><span class="attr">schema_config:</span></span><br><span class="line">  <span class="attr">configs:</span></span><br><span class="line">    <span class="bullet">-</span> <span class="attr">from:</span> <span class="string">&quot;2024-01-01&quot;</span></span><br><span class="line">      <span class="attr">store:</span> <span class="string">tsdb</span></span><br><span class="line">      <span class="attr">object_store:</span> <span class="string">filesystem</span></span><br><span class="line">      <span class="attr">schema:</span> <span class="string">v13</span></span><br><span class="line">      <span class="attr">index:</span></span><br><span class="line">        <span class="attr">prefix:</span> <span class="string">index_</span></span><br><span class="line">        <span class="attr">period:</span> <span class="string">24h</span></span><br><span class="line"></span><br><span class="line"><span class="attr">storage_config:</span></span><br><span class="line">  <span class="attr">filesystem:</span></span><br><span class="line">    <span class="attr">directory:</span> <span class="string">/loki/chunks</span></span><br><span class="line"></span><br><span class="line"><span class="attr">limits_config:</span></span><br><span class="line">  <span class="attr">allow_structured_metadata:</span> <span class="literal">true</span></span><br><span class="line">  <span class="attr">retention_period:</span> <span class="string">168h</span></span><br><span class="line"></span><br><span class="line"><span class="attr">compactor:</span></span><br><span class="line">  <span class="attr">working_directory:</span> <span class="string">/loki/compactor</span></span><br><span class="line">  <span class="attr">retention_enabled:</span> <span class="literal">true</span></span><br><span class="line">  <span class="attr">delete_request_store:</span> <span class="string">filesystem</span></span><br></pre></td></tr></table></figure>
+
+<p>Alloy 配置文件参考：</p>
+<figure class="highlight yaml"><figcaption><span>config/alloy/config.alloy</span></figcaption><table><tr><td class="code"><pre><span class="line"><span class="string">logging</span> &#123;</span><br><span class="line">  <span class="string">level</span>  <span class="string">=</span> <span class="string">&quot;info&quot;</span></span><br><span class="line">  <span class="string">format</span> <span class="string">=</span> <span class="string">&quot;logfmt&quot;</span></span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="string">discovery.docker</span> <span class="string">&quot;containers&quot;</span> &#123;</span><br><span class="line">  <span class="string">host</span> <span class="string">=</span> <span class="string">&quot;unix:///var/run/docker.sock&quot;</span></span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="string">discovery.relabel</span> <span class="string">&quot;docker_logs&quot;</span> &#123;</span><br><span class="line">  <span class="string">targets</span> <span class="string">=</span> <span class="string">discovery.docker.containers.targets</span></span><br><span class="line"></span><br><span class="line">  <span class="string">rule</span> &#123;</span><br><span class="line">    <span class="string">source_labels</span> <span class="string">=</span> [<span class="string">&quot;__meta_docker_container_name&quot;</span>]</span><br><span class="line">    <span class="string">target_label</span>  <span class="string">=</span> <span class="string">&quot;container&quot;</span></span><br><span class="line">    <span class="string">regex</span>         <span class="string">=</span> <span class="string">&quot;/(.*)&quot;</span></span><br><span class="line">    <span class="string">replacement</span>   <span class="string">=</span> <span class="string">&quot;$1&quot;</span></span><br><span class="line">  &#125;</span><br><span class="line"></span><br><span class="line">  <span class="string">rule</span> &#123;</span><br><span class="line">    <span class="string">source_labels</span> <span class="string">=</span> [<span class="string">&quot;__meta_docker_container_log_stream&quot;</span>]</span><br><span class="line">    <span class="string">target_label</span>  <span class="string">=</span> <span class="string">&quot;stream&quot;</span></span><br><span class="line">  &#125;</span><br><span class="line"></span><br><span class="line">  <span class="string">rule</span> &#123;</span><br><span class="line">    <span class="string">source_labels</span> <span class="string">=</span> [<span class="string">&quot;__meta_docker_container_label_com_docker_compose_service&quot;</span>]</span><br><span class="line">    <span class="string">target_label</span>  <span class="string">=</span> <span class="string">&quot;service&quot;</span></span><br><span class="line">  &#125;</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="string">loki.source.docker</span> <span class="string">&quot;containers&quot;</span> &#123;</span><br><span class="line">  <span class="string">host</span>       <span class="string">=</span> <span class="string">&quot;unix:///var/run/docker.sock&quot;</span></span><br><span class="line">  <span class="string">targets</span>    <span class="string">=</span> <span class="string">discovery.relabel.docker_logs.output</span></span><br><span class="line">  <span class="string">forward_to</span> <span class="string">=</span> [<span class="string">loki.write.local.receiver</span>]</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="string">loki.write</span> <span class="string">&quot;local&quot;</span> &#123;</span><br><span class="line">  <span class="string">endpoint</span> &#123;</span><br><span class="line">    <span class="string">url</span> <span class="string">=</span> <span class="string">&quot;http://loki:3100/loki/api/v1/push&quot;</span></span><br><span class="line">  &#125;</span><br><span class="line"></span><br><span class="line">  <span class="string">external_labels</span> <span class="string">=</span> &#123;</span><br><span class="line">    <span class="string">host</span> <span class="string">=</span> <span class="string">&quot;prometheus-jumpserver&quot;</span>,</span><br><span class="line">    <span class="string">env</span>  <span class="string">=</span> <span class="string">&quot;prod&quot;</span>,</span><br><span class="line">  &#125;</span><br><span class="line">&#125;</span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<p>启动成功后，在 Grafana 中添加新的 Data Source。即可在 Grafana 中查看到日志。</p>
+<h1 id="配置文件详解"><a href="#配置文件详解" class="headerlink" title="配置文件详解"></a>配置文件详解</h1><h2 id="Loki-配置文件"><a href="#Loki-配置文件" class="headerlink" title="Loki 配置文件"></a>Loki 配置文件</h2><ul>
+<li>Loki version 3.7.1</li>
+</ul>
+<p>以下配置适用于单机、单副本、本地文件系统、保留 7 天数据的 Liki</p>
+<figure class="highlight yaml"><figcaption><span>/etc/loki/config.yaml</span></figcaption><table><tr><td class="code"><pre><span class="line"><span class="attr">auth_enabled:</span> <span class="literal">false</span></span><br><span class="line"></span><br><span class="line"><span class="attr">server:</span></span><br><span class="line">  <span class="attr">http_listen_port:</span> <span class="number">3100</span>      <span class="comment"># Loki 的 HTTP 服务监听端口。Grafana、Alloy 或自己用 curl 查询 Loki API 时，默认都会连这个端口。官方配置文档把 server 作为 Loki 进程网络与服务行为的基础配置入口。</span></span><br><span class="line"></span><br><span class="line"><span class="attr">common:</span>                      <span class="comment"># Loki 多组件共用的基础参数（通用运行参数）。</span></span><br><span class="line">  <span class="attr">path_prefix:</span> <span class="string">/loki</span>         <span class="comment"># Loki 的本地工作目录前缀。很多组件的临时文件、索引缓存、压缩过程中的文件、规则文件等，都可能基于这个路径展开。官方示例中常见把它设成 /loki。在 Docker 部署中需要持久化</span></span><br><span class="line">  <span class="attr">replication_factor:</span> <span class="number">1</span>      <span class="comment"># 只保留 1 份副本。这适合单机或非高可用测试环境。官方示例中单机 / 简化部署也常用 1。想要高可用，通常需要 &gt;1，并配套 ring/多节点/对象存储</span></span><br><span class="line">  <span class="attr">ring:</span>                      <span class="comment"># ring 是分布式 Loki 用来协调实例状态、分片、接收写入等的关键机制。</span></span><br><span class="line">    <span class="attr">kvstore:</span></span><br><span class="line">      <span class="attr">store:</span> <span class="string">inmemory</span>        <span class="comment"># 表示 Loki 的 ring 元数据存储在内存里。好处是简单，坏处是进程重启后状态不持久，也不适合多实例生产。</span></span><br><span class="line"></span><br><span class="line"><span class="attr">schema_config:</span>               <span class="comment"># 存储 schema 定义。这部分是 Loki 最关键的配置之一。schema 是按时间段生效的，Loki 会根据日志时间决定使用哪套 schema 来存储和查询数据。</span></span><br><span class="line">  <span class="attr">configs:</span></span><br><span class="line">    <span class="bullet">-</span> <span class="attr">from:</span> <span class="string">&quot;2024-01-01&quot;</span>     <span class="comment"># 表示从 2024-01-01 开始写入的数据，使用下面这一整套 schema。from 是时间分界点；如果后面再新增一条新 schema，比如 from: &quot;2026-05-01&quot;，那么之后的数据就会按新 schema 存。</span></span><br><span class="line">      <span class="attr">store:</span> <span class="string">tsdb</span>            <span class="comment"># 使用 TSDB 索引。从 Loki 2.8 起，TSDB 是推荐的索引方式，更高效、更快、可扩展性更好。</span></span><br><span class="line">      <span class="attr">object_store:</span> <span class="string">filesystem</span>     <span class="comment"># 日志块和相关对象数据存到本地文件系统，而不是 S3、GCS、Azure Blob 之类的对象存储。正式环境应该优先使用 S3 / MinIO / GCS 等对象存储</span></span><br><span class="line">      <span class="attr">schema:</span> <span class="string">v13</span>                  <span class="comment"># 这是 schema 版本。官方升级文档明确说，Structured Metadata 要求 active schema 同时使用 tsdb 和 v13；迁移文档也把 v13 作为推荐版本。</span></span><br><span class="line">      <span class="attr">index:</span></span><br><span class="line">        <span class="attr">prefix:</span> <span class="string">index_</span>             <span class="comment"># 索引前缀名。 Loki 会按自己的规则生成索引对象名或目录名，这个前缀就是命名的开头。</span></span><br><span class="line">        <span class="attr">period:</span> <span class="string">24h</span>                <span class="comment"># 这是非常关键的参数，表示索引按 24 小时切分。官方 retention 文档明确说明，retention 仅支持 24h index period。</span></span><br><span class="line"></span><br><span class="line"><span class="attr">storage_config:</span>                    <span class="comment"># 底层存储配置</span></span><br><span class="line">  <span class="attr">filesystem:</span>                      <span class="comment"># schema 配置了 object_store: filesystem，就需要给 filesystem 指定目录。</span></span><br><span class="line">    <span class="attr">directory:</span> <span class="string">/loki/chunks</span>        <span class="comment"># 这个目录用于保存 Loki 的日志块数据。简单说，日志正文压缩后的 chunk 文件会在这里。你容器删除或这个目录丢失，就会失去本地日志数据。</span></span><br><span class="line"></span><br><span class="line"><span class="attr">limits_config:</span>                     <span class="comment"># 限制与功能开关。控制 Loki 的一些行为限制和特性。官方升级文档、structured metadata 文档以及 retention 相关文档都涉及这里的配置项。</span></span><br><span class="line">  <span class="attr">allow_structured_metadata:</span> <span class="literal">true</span>  <span class="comment"># 允许 Loki 使用 Structured Metadata（某些字段可以作为结构化元数据随日志返回）。官方说明，Structured Metadata 在 Loki 3.0 默认已启用，但前提是你的 active schema 必须是 TSDB + v13；如果不是，就需要关闭或迁移。</span></span><br><span class="line">  <span class="attr">retention_period:</span> <span class="string">168h</span>           <span class="comment"># 全局日志保留 168 小时，也就是 7 天。这个只是“希望保留多久”，真正执行删除还依赖 compactor 配置正确，并且索引周期满足要求</span></span><br><span class="line"></span><br><span class="line"><span class="attr">compactor:</span>                                 <span class="comment"># 压缩与保留删除执行者，Compactor 不只是做压缩，也负责 retention 相关处理。</span></span><br><span class="line">  <span class="attr">working_directory:</span> <span class="string">/loki/compactor</span>       <span class="comment"># compactor 的工作目录，用来存放压缩、保留、删除流程中的临时文件或处理中间状态。</span></span><br><span class="line">  <span class="attr">retention_enabled:</span> <span class="literal">true</span>                  <span class="comment"># 表示打开 retention 机制。没有这个，即使你写了 retention_period，compactor 也只会做压缩，不会执行基于保留期的删除。</span></span><br><span class="line">  <span class="attr">delete_request_store:</span> <span class="string">filesystem</span>         <span class="comment"># 若启用 retention，必须配置 delete_request_store；它决定删除请求存在哪种后端里。</span></span><br></pre></td></tr></table></figure>
+
+<h2 id="Alloy-配置文件详解"><a href="#Alloy-配置文件详解" class="headerlink" title="Alloy 配置文件详解"></a>Alloy 配置文件详解</h2><ul>
+<li>alloy, version v1.15.1</li>
+</ul>
+<p>Alloy 配置文件本质上是在描述一条 <strong>数据流水线</strong></p>
+<ul>
+<li><strong>发现目标 → 读取数据 → 处理&#x2F;加标签 → 写到 Loki &#x2F; Prometheus &#x2F; OTLP 等后端</strong></li>
+</ul>
+<p>Alloy 的配置语法由两类基础元素组成： <strong>attributes（属性） 和 blocks（块）</strong> 。属性用 <code>key = value</code> 赋值，块用来定义组件实例和嵌套配置。</p>
+<p>Alloy 官方把一些顶层块称为 <strong>configuration blocks</strong> ，它们用于配置 Alloy 进程本身，不是在采集业务日志或者输出日志。比如：</p>
+<ul>
+<li><code>logging</code></li>
+<li><code>tracing</code></li>
+<li><code>http</code></li>
+<li><code>livedebugging</code></li>
+<li><code>import.*</code></li>
+</ul>
+<p>Linux 下 Alloy 默认配置文件路径是 <code>/etc/alloy/config.alloy</code></p>
+<figure class="highlight text"><table><tr><td class="code"><pre><span class="line">logging &#123;                      # 配置 Alloy 自己的日志</span><br><span class="line">  level  = &quot;info&quot;              # Alloy 自己输出 info 级别日志</span><br><span class="line">  format = &quot;logfmt&quot;            # 输出为 logfmt 格式</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">discovery.docker &quot;containers&quot; &#123;             # 发现 Docker 容器，discovery.docker 会把每个容器映射成 target。</span><br><span class="line">  host = &quot;unix:///var/run/docker.sock&quot;      # 连接 Docker daemon、从 Docker 中发现容器目标、暴露出一组可供下游使用的 targets。要生效，你的容器通常要挂载 /var/run/docker.sock</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">discovery.relabel &quot;docker_logs&quot; &#123;                   # 重写或补充标签。把 Docker 自动发现到的元标签，转成在 Loki/Grafana 里更好用的业务标签。labels 是 Loki 的核心组织方式，必须谨慎设计，避免高基数标签。</span><br><span class="line">  targets = discovery.docker.containers.targets     # </span><br><span class="line"></span><br><span class="line">  rule &#123;</span><br><span class="line">    source_labels = [&quot;__meta_docker_container_name&quot;]</span><br><span class="line">    target_label  = &quot;container&quot;</span><br><span class="line">    regex         = &quot;/(.*)&quot;</span><br><span class="line">    replacement   = &quot;$1&quot;</span><br><span class="line">  &#125;</span><br><span class="line"></span><br><span class="line">  rule &#123;</span><br><span class="line">    source_labels = [&quot;__meta_docker_container_label_com_docker_compose_service&quot;]</span><br><span class="line">    target_label  = &quot;service&quot;</span><br><span class="line">  &#125;</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">loki.source.docker &quot;containers&quot; &#123;                      # 读取 Docker 日志，这是日志采集核心。</span><br><span class="line">  host       = &quot;unix:///var/run/docker.sock&quot;           # 连接哪个 Docker daemon</span><br><span class="line">  targets    = discovery.docker.containers.targets     # 从哪里拿目标列表，从 discovery.docker &quot;containers&quot; 获取目标容器列表</span><br><span class="line">  forward_to = [loki.write.local.receiver]             # 日志下一步发给谁。把当前读到的日志，发给 loki.write &quot;local&quot; 这个组件的 receiver。</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">loki.write &quot;local&quot; &#123;                                   # 接收来自其他 Loki 组件的日志，把日志发到 Loki，这是输出端。</span><br><span class="line">  endpoint &#123;                                           # 定义目标 Loki 地址</span><br><span class="line">    url = &quot;http://loki:3100/loki/api/v1/push&quot;</span><br><span class="line">  &#125;</span><br><span class="line">  external_labels = &#123;                                  # 给所有发出去的日志统一追加静态标签。</span><br><span class="line">    host = &quot;prometheus-jumpserver&quot;,                    # 所有日志自动打上 host=prometheus-jumpserver，env=prod 标签</span><br><span class="line">    env  = &quot;prod&quot;,</span><br><span class="line">  &#125;  </span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+
+<p>可以把 Alloy 理解成 <strong>组件图</strong> 。比如上面的配置链路：</p>
+<ul>
+<li><code>discovery.docker</code> (用于 Docker 目标发现)去发现 Docker 容器</li>
+<li><code>loki.source.docker</code> 读取这些容器的日志，并转发给其他 <code>loki.*</code> 组件</li>
+<li><code>loki.write</code> 把日志发给 Loki，用于接收日志并通过 Loki logproto 发往远端 Loki</li>
+</ul>
+<p>如果不是采集 Docker，而是采集文件日志，这时通常会用：</p>
+<ul>
+<li><code>loki.source.file</code></li>
+<li><code>local.file_match</code></li>
+</ul>
+<figure class="highlight text"><table><tr><td class="code"><pre><span class="line">loki.source.file &quot;files&quot; &#123;</span><br><span class="line">  file_match &#123;</span><br><span class="line">    path_targets = [</span><br><span class="line">      &#123;&quot;__path__&quot; = &quot;/var/log/*.log&quot;, &quot;job&quot; = &quot;system&quot;&#125;,</span><br><span class="line">      &#123;&quot;__path__&quot; = &quot;/var/log/nginx/*.log&quot;, &quot;job&quot; = &quot;nginx&quot;&#125;,</span><br><span class="line">    ]</span><br><span class="line">  &#125;</span><br><span class="line"></span><br><span class="line">  forward_to = [loki.write.local.receiver]</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+]]></content>
+      <categories>
+        <category>Tools</category>
+      </categories>
+  </entry>
+  <entry>
     <title>logstash 使用详解</title>
     <url>/202307211022/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
@@ -27210,105 +27309,6 @@ width: 20%;
       <tags>
         <tag>Linux</tag>
       </tags>
-  </entry>
-  <entry>
-    <title>Loki 部署使用</title>
-    <url>/20260416162300/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><p>Loki 是 Grafana 体系里的日志聚合系统，设计思路和 Prometheus 很像，但处理对象是日志。它和传统全文检索型日志系统的最大区别是： <strong>默认只索引标签（labels），不索引整条日志正文</strong> ，所以存储成本通常更低，扩展性也更好，特别适合 Kubernetes、Docker、主机系统日志、应用日志统一汇聚场景。</p>
-<p>截至 2026-04-16，Promtail 已经 EOL，新的采集端优先建议使用 <strong>Grafana Alloy</strong> ；另外，Loki 本身不内置认证层，生产环境应放在 Nginx 等反向代理或网关之后。</p>
-<p>它的典型链路是：</p>
-<p><strong>日志源 → 采集器（Alloy） → Loki → Grafana 查询与展示</strong></p>
-<p>其中：</p>
-<ul>
-<li><strong>Loki</strong> 负责接收、压缩、存储、查询日志。</li>
-<li><strong>Alloy</strong> 负责在主机或 K8s 节点上收集日志、打标签、做预处理，再推送到 Loki。</li>
-<li><strong>Grafana</strong> 负责可视化、检索、告警。</li>
-</ul>
-<p>Loki 核心架构逻辑上常见有这些组件：</p>
-<ul>
-<li><strong>Distributor</strong> ：接收写入请求</li>
-<li><strong>Ingester</strong> ：缓存并写入日志块</li>
-<li><strong>Querier</strong> ：执行查询</li>
-<li><strong>Query Frontend</strong> ：查询拆分与缓存</li>
-<li><strong>Compactor</strong> ：压缩、整理、保留策略</li>
-<li><strong>Index &#x2F; Storage</strong> ：索引和日志对象存储</li>
-</ul>
-<p><strong>标签设计建议</strong></p>
-<p>Loki 的性能很大程度取决于标签设计，因此标签设计非常关键。</p>
-<p><strong>建议保留低基数标签</strong> ：</p>
-<ul>
-<li><strong>job</strong></li>
-<li><strong>host</strong></li>
-<li><strong>env</strong></li>
-<li><strong>app</strong></li>
-<li><strong>namespace</strong></li>
-<li><strong>pod</strong></li>
-<li><strong>container</strong></li>
-</ul>
-<p><strong>不要把高基数内容做成标签</strong> ：</p>
-<ul>
-<li><strong>user_id</strong></li>
-<li><strong>request_id</strong></li>
-<li><strong>trace_id</strong></li>
-<li><strong>URL 全路径</strong></li>
-<li><strong>错误详情</strong></li>
-<li><strong>SQL 文本</strong></li>
-</ul>
-<p>官方文档强调 labels 是 Loki 的核心组织方式，但标签过多、基数过高会带来性能和成本问题。</p>
-<h1 id="Docker-Compose-部署示例"><a href="#Docker-Compose-部署示例" class="headerlink" title="Docker Compose 部署示例"></a>Docker Compose 部署示例</h1><ul>
-<li>Loki version 3.7.1</li>
-<li>alloy, version v1.15.1</li>
-</ul>
-<figure class="highlight yaml"><figcaption><span>docker-compose.yaml</span></figcaption><table><tr><td class="code"><pre><span class="line"><span class="attr">services:</span></span><br><span class="line">  <span class="attr">loki:</span></span><br><span class="line">    <span class="attr">image:</span> <span class="string">grafana/loki:latest</span></span><br><span class="line">    <span class="attr">command:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&#x27;-config.file=/etc/loki/config.yaml&#x27;</span>    </span><br><span class="line">    <span class="attr">ports:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;3100:3100&quot;</span></span><br><span class="line">    <span class="attr">volumes:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;./config/loki/:/etc/loki/:ro&quot;</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;./data/loki/:/data/loki&quot;</span></span><br><span class="line"></span><br><span class="line">  <span class="attr">grafana:</span></span><br><span class="line">    <span class="attr">image:</span> <span class="string">grafana/grafana</span></span><br><span class="line">    <span class="attr">ports:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;3000:3000&quot;</span></span><br><span class="line">    <span class="attr">volumes:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;./config/grafana/:/etc/grafana/&quot;</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;./data/grafana/:/var/lib/grafana/&quot;</span></span><br><span class="line"></span><br><span class="line"></span><br><span class="line">  <span class="attr">alloy:</span></span><br><span class="line">    <span class="attr">image:</span> <span class="string">grafana/alloy</span></span><br><span class="line">    <span class="attr">container_name:</span> <span class="string">alloy</span></span><br><span class="line">    <span class="attr">restart:</span> <span class="string">unless-stopped</span></span><br><span class="line">    <span class="attr">ports:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">&quot;12345:12345&quot;</span></span><br><span class="line">    <span class="attr">command:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">run</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">--server.http.listen-addr=0.0.0.0:12345</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">--storage.path=/var/lib/alloy/data</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">/etc/alloy/config.alloy</span></span><br><span class="line">    <span class="attr">volumes:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">./config/alloy/:/etc/alloy/:ro</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">./data/alloy/:/var/lib/alloy/data</span></span><br><span class="line">      <span class="bullet">-</span> <span class="string">/var/run/docker.sock:/var/run/docker.sock</span></span><br></pre></td></tr></table></figure>
-
-<p>主配置文件 <code>/etc/loki/config.yaml</code> 内容参考：</p>
-<figure class="highlight yaml"><figcaption><span>/etc/loki/config.yaml</span></figcaption><table><tr><td class="code"><pre><span class="line"><span class="attr">auth_enabled:</span> <span class="literal">false</span></span><br><span class="line"></span><br><span class="line"><span class="attr">server:</span></span><br><span class="line">  <span class="attr">http_listen_port:</span> <span class="number">3100</span></span><br><span class="line"></span><br><span class="line"><span class="attr">common:</span></span><br><span class="line">  <span class="attr">path_prefix:</span> <span class="string">/loki</span></span><br><span class="line">  <span class="attr">replication_factor:</span> <span class="number">1</span></span><br><span class="line">  <span class="attr">ring:</span></span><br><span class="line">    <span class="attr">kvstore:</span></span><br><span class="line">      <span class="attr">store:</span> <span class="string">inmemory</span></span><br><span class="line"></span><br><span class="line"><span class="attr">schema_config:</span></span><br><span class="line">  <span class="attr">configs:</span></span><br><span class="line">    <span class="bullet">-</span> <span class="attr">from:</span> <span class="string">&quot;2024-01-01&quot;</span></span><br><span class="line">      <span class="attr">store:</span> <span class="string">tsdb</span></span><br><span class="line">      <span class="attr">object_store:</span> <span class="string">filesystem</span></span><br><span class="line">      <span class="attr">schema:</span> <span class="string">v13</span></span><br><span class="line">      <span class="attr">index:</span></span><br><span class="line">        <span class="attr">prefix:</span> <span class="string">index_</span></span><br><span class="line">        <span class="attr">period:</span> <span class="string">24h</span></span><br><span class="line"></span><br><span class="line"><span class="attr">storage_config:</span></span><br><span class="line">  <span class="attr">filesystem:</span></span><br><span class="line">    <span class="attr">directory:</span> <span class="string">/loki/chunks</span></span><br><span class="line"></span><br><span class="line"><span class="attr">limits_config:</span></span><br><span class="line">  <span class="attr">allow_structured_metadata:</span> <span class="literal">true</span></span><br><span class="line">  <span class="attr">retention_period:</span> <span class="string">168h</span></span><br><span class="line"></span><br><span class="line"><span class="attr">compactor:</span></span><br><span class="line">  <span class="attr">working_directory:</span> <span class="string">/loki/compactor</span></span><br><span class="line">  <span class="attr">retention_enabled:</span> <span class="literal">true</span></span><br><span class="line">  <span class="attr">delete_request_store:</span> <span class="string">filesystem</span></span><br></pre></td></tr></table></figure>
-
-<p>Alloy 配置文件参考：</p>
-<figure class="highlight yaml"><figcaption><span>config/alloy/config.alloy</span></figcaption><table><tr><td class="code"><pre><span class="line"><span class="string">logging</span> &#123;</span><br><span class="line">  <span class="string">level</span>  <span class="string">=</span> <span class="string">&quot;info&quot;</span></span><br><span class="line">  <span class="string">format</span> <span class="string">=</span> <span class="string">&quot;logfmt&quot;</span></span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="string">discovery.docker</span> <span class="string">&quot;containers&quot;</span> &#123;</span><br><span class="line">  <span class="string">host</span> <span class="string">=</span> <span class="string">&quot;unix:///var/run/docker.sock&quot;</span></span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="string">discovery.relabel</span> <span class="string">&quot;docker_logs&quot;</span> &#123;</span><br><span class="line">  <span class="string">targets</span> <span class="string">=</span> <span class="string">discovery.docker.containers.targets</span></span><br><span class="line"></span><br><span class="line">  <span class="string">rule</span> &#123;</span><br><span class="line">    <span class="string">source_labels</span> <span class="string">=</span> [<span class="string">&quot;__meta_docker_container_name&quot;</span>]</span><br><span class="line">    <span class="string">target_label</span>  <span class="string">=</span> <span class="string">&quot;container&quot;</span></span><br><span class="line">    <span class="string">regex</span>         <span class="string">=</span> <span class="string">&quot;/(.*)&quot;</span></span><br><span class="line">    <span class="string">replacement</span>   <span class="string">=</span> <span class="string">&quot;$1&quot;</span></span><br><span class="line">  &#125;</span><br><span class="line"></span><br><span class="line">  <span class="string">rule</span> &#123;</span><br><span class="line">    <span class="string">source_labels</span> <span class="string">=</span> [<span class="string">&quot;__meta_docker_container_log_stream&quot;</span>]</span><br><span class="line">    <span class="string">target_label</span>  <span class="string">=</span> <span class="string">&quot;stream&quot;</span></span><br><span class="line">  &#125;</span><br><span class="line"></span><br><span class="line">  <span class="string">rule</span> &#123;</span><br><span class="line">    <span class="string">source_labels</span> <span class="string">=</span> [<span class="string">&quot;__meta_docker_container_label_com_docker_compose_service&quot;</span>]</span><br><span class="line">    <span class="string">target_label</span>  <span class="string">=</span> <span class="string">&quot;service&quot;</span></span><br><span class="line">  &#125;</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="string">loki.source.docker</span> <span class="string">&quot;containers&quot;</span> &#123;</span><br><span class="line">  <span class="string">host</span>       <span class="string">=</span> <span class="string">&quot;unix:///var/run/docker.sock&quot;</span></span><br><span class="line">  <span class="string">targets</span>    <span class="string">=</span> <span class="string">discovery.relabel.docker_logs.output</span></span><br><span class="line">  <span class="string">forward_to</span> <span class="string">=</span> [<span class="string">loki.write.local.receiver</span>]</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="string">loki.write</span> <span class="string">&quot;local&quot;</span> &#123;</span><br><span class="line">  <span class="string">endpoint</span> &#123;</span><br><span class="line">    <span class="string">url</span> <span class="string">=</span> <span class="string">&quot;http://loki:3100/loki/api/v1/push&quot;</span></span><br><span class="line">  &#125;</span><br><span class="line"></span><br><span class="line">  <span class="string">external_labels</span> <span class="string">=</span> &#123;</span><br><span class="line">    <span class="string">host</span> <span class="string">=</span> <span class="string">&quot;prometheus-jumpserver&quot;</span>,</span><br><span class="line">    <span class="string">env</span>  <span class="string">=</span> <span class="string">&quot;prod&quot;</span>,</span><br><span class="line">  &#125;</span><br><span class="line">&#125;</span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<p>启动成功后，在 Grafana 中添加新的 Data Source。即可在 Grafana 中查看到日志。</p>
-<h1 id="配置文件详解"><a href="#配置文件详解" class="headerlink" title="配置文件详解"></a>配置文件详解</h1><h2 id="Loki-配置文件"><a href="#Loki-配置文件" class="headerlink" title="Loki 配置文件"></a>Loki 配置文件</h2><ul>
-<li>Loki version 3.7.1</li>
-</ul>
-<p>以下配置适用于单机、单副本、本地文件系统、保留 7 天数据的 Liki</p>
-<figure class="highlight yaml"><figcaption><span>/etc/loki/config.yaml</span></figcaption><table><tr><td class="code"><pre><span class="line"><span class="attr">auth_enabled:</span> <span class="literal">false</span></span><br><span class="line"></span><br><span class="line"><span class="attr">server:</span></span><br><span class="line">  <span class="attr">http_listen_port:</span> <span class="number">3100</span>      <span class="comment"># Loki 的 HTTP 服务监听端口。Grafana、Alloy 或自己用 curl 查询 Loki API 时，默认都会连这个端口。官方配置文档把 server 作为 Loki 进程网络与服务行为的基础配置入口。</span></span><br><span class="line"></span><br><span class="line"><span class="attr">common:</span>                      <span class="comment"># Loki 多组件共用的基础参数（通用运行参数）。</span></span><br><span class="line">  <span class="attr">path_prefix:</span> <span class="string">/loki</span>         <span class="comment"># Loki 的本地工作目录前缀。很多组件的临时文件、索引缓存、压缩过程中的文件、规则文件等，都可能基于这个路径展开。官方示例中常见把它设成 /loki。在 Docker 部署中需要持久化</span></span><br><span class="line">  <span class="attr">replication_factor:</span> <span class="number">1</span>      <span class="comment"># 只保留 1 份副本。这适合单机或非高可用测试环境。官方示例中单机 / 简化部署也常用 1。想要高可用，通常需要 &gt;1，并配套 ring/多节点/对象存储</span></span><br><span class="line">  <span class="attr">ring:</span>                      <span class="comment"># ring 是分布式 Loki 用来协调实例状态、分片、接收写入等的关键机制。</span></span><br><span class="line">    <span class="attr">kvstore:</span></span><br><span class="line">      <span class="attr">store:</span> <span class="string">inmemory</span>        <span class="comment"># 表示 Loki 的 ring 元数据存储在内存里。好处是简单，坏处是进程重启后状态不持久，也不适合多实例生产。</span></span><br><span class="line"></span><br><span class="line"><span class="attr">schema_config:</span>               <span class="comment"># 存储 schema 定义。这部分是 Loki 最关键的配置之一。schema 是按时间段生效的，Loki 会根据日志时间决定使用哪套 schema 来存储和查询数据。</span></span><br><span class="line">  <span class="attr">configs:</span></span><br><span class="line">    <span class="bullet">-</span> <span class="attr">from:</span> <span class="string">&quot;2024-01-01&quot;</span>     <span class="comment"># 表示从 2024-01-01 开始写入的数据，使用下面这一整套 schema。from 是时间分界点；如果后面再新增一条新 schema，比如 from: &quot;2026-05-01&quot;，那么之后的数据就会按新 schema 存。</span></span><br><span class="line">      <span class="attr">store:</span> <span class="string">tsdb</span>            <span class="comment"># 使用 TSDB 索引。从 Loki 2.8 起，TSDB 是推荐的索引方式，更高效、更快、可扩展性更好。</span></span><br><span class="line">      <span class="attr">object_store:</span> <span class="string">filesystem</span>     <span class="comment"># 日志块和相关对象数据存到本地文件系统，而不是 S3、GCS、Azure Blob 之类的对象存储。正式环境应该优先使用 S3 / MinIO / GCS 等对象存储</span></span><br><span class="line">      <span class="attr">schema:</span> <span class="string">v13</span>                  <span class="comment"># 这是 schema 版本。官方升级文档明确说，Structured Metadata 要求 active schema 同时使用 tsdb 和 v13；迁移文档也把 v13 作为推荐版本。</span></span><br><span class="line">      <span class="attr">index:</span></span><br><span class="line">        <span class="attr">prefix:</span> <span class="string">index_</span>             <span class="comment"># 索引前缀名。 Loki 会按自己的规则生成索引对象名或目录名，这个前缀就是命名的开头。</span></span><br><span class="line">        <span class="attr">period:</span> <span class="string">24h</span>                <span class="comment"># 这是非常关键的参数，表示索引按 24 小时切分。官方 retention 文档明确说明，retention 仅支持 24h index period。</span></span><br><span class="line"></span><br><span class="line"><span class="attr">storage_config:</span>                    <span class="comment"># 底层存储配置</span></span><br><span class="line">  <span class="attr">filesystem:</span>                      <span class="comment"># schema 配置了 object_store: filesystem，就需要给 filesystem 指定目录。</span></span><br><span class="line">    <span class="attr">directory:</span> <span class="string">/loki/chunks</span>        <span class="comment"># 这个目录用于保存 Loki 的日志块数据。简单说，日志正文压缩后的 chunk 文件会在这里。你容器删除或这个目录丢失，就会失去本地日志数据。</span></span><br><span class="line"></span><br><span class="line"><span class="attr">limits_config:</span>                     <span class="comment"># 限制与功能开关。控制 Loki 的一些行为限制和特性。官方升级文档、structured metadata 文档以及 retention 相关文档都涉及这里的配置项。</span></span><br><span class="line">  <span class="attr">allow_structured_metadata:</span> <span class="literal">true</span>  <span class="comment"># 允许 Loki 使用 Structured Metadata（某些字段可以作为结构化元数据随日志返回）。官方说明，Structured Metadata 在 Loki 3.0 默认已启用，但前提是你的 active schema 必须是 TSDB + v13；如果不是，就需要关闭或迁移。</span></span><br><span class="line">  <span class="attr">retention_period:</span> <span class="string">168h</span>           <span class="comment"># 全局日志保留 168 小时，也就是 7 天。这个只是“希望保留多久”，真正执行删除还依赖 compactor 配置正确，并且索引周期满足要求</span></span><br><span class="line"></span><br><span class="line"><span class="attr">compactor:</span>                                 <span class="comment"># 压缩与保留删除执行者，Compactor 不只是做压缩，也负责 retention 相关处理。</span></span><br><span class="line">  <span class="attr">working_directory:</span> <span class="string">/loki/compactor</span>       <span class="comment"># compactor 的工作目录，用来存放压缩、保留、删除流程中的临时文件或处理中间状态。</span></span><br><span class="line">  <span class="attr">retention_enabled:</span> <span class="literal">true</span>                  <span class="comment"># 表示打开 retention 机制。没有这个，即使你写了 retention_period，compactor 也只会做压缩，不会执行基于保留期的删除。</span></span><br><span class="line">  <span class="attr">delete_request_store:</span> <span class="string">filesystem</span>         <span class="comment"># 若启用 retention，必须配置 delete_request_store；它决定删除请求存在哪种后端里。</span></span><br></pre></td></tr></table></figure>
-
-<h2 id="Alloy-配置文件详解"><a href="#Alloy-配置文件详解" class="headerlink" title="Alloy 配置文件详解"></a>Alloy 配置文件详解</h2><ul>
-<li>alloy, version v1.15.1</li>
-</ul>
-<p>Alloy 配置文件本质上是在描述一条 <strong>数据流水线</strong></p>
-<ul>
-<li><strong>发现目标 → 读取数据 → 处理&#x2F;加标签 → 写到 Loki &#x2F; Prometheus &#x2F; OTLP 等后端</strong></li>
-</ul>
-<p>Alloy 的配置语法由两类基础元素组成： <strong>attributes（属性） 和 blocks（块）</strong> 。属性用 <code>key = value</code> 赋值，块用来定义组件实例和嵌套配置。</p>
-<p>Alloy 官方把一些顶层块称为 <strong>configuration blocks</strong> ，它们用于配置 Alloy 进程本身，不是在采集业务日志或者输出日志。比如：</p>
-<ul>
-<li><code>logging</code></li>
-<li><code>tracing</code></li>
-<li><code>http</code></li>
-<li><code>livedebugging</code></li>
-<li><code>import.*</code></li>
-</ul>
-<p>Linux 下 Alloy 默认配置文件路径是 <code>/etc/alloy/config.alloy</code></p>
-<figure class="highlight text"><table><tr><td class="code"><pre><span class="line">logging &#123;                      # 配置 Alloy 自己的日志</span><br><span class="line">  level  = &quot;info&quot;              # Alloy 自己输出 info 级别日志</span><br><span class="line">  format = &quot;logfmt&quot;            # 输出为 logfmt 格式</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">discovery.docker &quot;containers&quot; &#123;             # 发现 Docker 容器，discovery.docker 会把每个容器映射成 target。</span><br><span class="line">  host = &quot;unix:///var/run/docker.sock&quot;      # 连接 Docker daemon、从 Docker 中发现容器目标、暴露出一组可供下游使用的 targets。要生效，你的容器通常要挂载 /var/run/docker.sock</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">discovery.relabel &quot;docker_logs&quot; &#123;                   # 重写或补充标签。把 Docker 自动发现到的元标签，转成在 Loki/Grafana 里更好用的业务标签。labels 是 Loki 的核心组织方式，必须谨慎设计，避免高基数标签。</span><br><span class="line">  targets = discovery.docker.containers.targets     # </span><br><span class="line"></span><br><span class="line">  rule &#123;</span><br><span class="line">    source_labels = [&quot;__meta_docker_container_name&quot;]</span><br><span class="line">    target_label  = &quot;container&quot;</span><br><span class="line">    regex         = &quot;/(.*)&quot;</span><br><span class="line">    replacement   = &quot;$1&quot;</span><br><span class="line">  &#125;</span><br><span class="line"></span><br><span class="line">  rule &#123;</span><br><span class="line">    source_labels = [&quot;__meta_docker_container_label_com_docker_compose_service&quot;]</span><br><span class="line">    target_label  = &quot;service&quot;</span><br><span class="line">  &#125;</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">loki.source.docker &quot;containers&quot; &#123;                      # 读取 Docker 日志，这是日志采集核心。</span><br><span class="line">  host       = &quot;unix:///var/run/docker.sock&quot;           # 连接哪个 Docker daemon</span><br><span class="line">  targets    = discovery.docker.containers.targets     # 从哪里拿目标列表，从 discovery.docker &quot;containers&quot; 获取目标容器列表</span><br><span class="line">  forward_to = [loki.write.local.receiver]             # 日志下一步发给谁。把当前读到的日志，发给 loki.write &quot;local&quot; 这个组件的 receiver。</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">loki.write &quot;local&quot; &#123;                                   # 接收来自其他 Loki 组件的日志，把日志发到 Loki，这是输出端。</span><br><span class="line">  endpoint &#123;                                           # 定义目标 Loki 地址</span><br><span class="line">    url = &quot;http://loki:3100/loki/api/v1/push&quot;</span><br><span class="line">  &#125;</span><br><span class="line">  external_labels = &#123;                                  # 给所有发出去的日志统一追加静态标签。</span><br><span class="line">    host = &quot;prometheus-jumpserver&quot;,                    # 所有日志自动打上 host=prometheus-jumpserver，env=prod 标签</span><br><span class="line">    env  = &quot;prod&quot;,</span><br><span class="line">  &#125;  </span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
-
-<p>可以把 Alloy 理解成 <strong>组件图</strong> 。比如上面的配置链路：</p>
-<ul>
-<li><code>discovery.docker</code> (用于 Docker 目标发现)去发现 Docker 容器</li>
-<li><code>loki.source.docker</code> 读取这些容器的日志，并转发给其他 <code>loki.*</code> 组件</li>
-<li><code>loki.write</code> 把日志发给 Loki，用于接收日志并通过 Loki logproto 发往远端 Loki</li>
-</ul>
-<p>如果不是采集 Docker，而是采集文件日志，这时通常会用：</p>
-<ul>
-<li><code>loki.source.file</code></li>
-<li><code>local.file_match</code></li>
-</ul>
-<figure class="highlight text"><table><tr><td class="code"><pre><span class="line">loki.source.file &quot;files&quot; &#123;</span><br><span class="line">  file_match &#123;</span><br><span class="line">    path_targets = [</span><br><span class="line">      &#123;&quot;__path__&quot; = &quot;/var/log/*.log&quot;, &quot;job&quot; = &quot;system&quot;&#125;,</span><br><span class="line">      &#123;&quot;__path__&quot; = &quot;/var/log/nginx/*.log&quot;, &quot;job&quot; = &quot;nginx&quot;&#125;,</span><br><span class="line">    ]</span><br><span class="line">  &#125;</span><br><span class="line"></span><br><span class="line">  forward_to = [loki.write.local.receiver]</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
-]]></content>
-      <categories>
-        <category>Tools</category>
-      </categories>
   </entry>
   <entry>
     <title>LVM 逻辑卷管理</title>
@@ -38638,213 +38638,6 @@ width: 20%;
       </categories>
   </entry>
   <entry>
-    <title>六十四卦之乾为天</title>
-    <url>/20250828163229/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="乾为天"><a href="#乾为天" class="headerlink" title="乾为天"></a>乾为天</h1><p><img src="https://i.0920811.xyz/img_341.png"></p>
-<p>乾卦是《易经》六十四卦的第一卦，六爻皆阳，纯阳之象，代表 <strong>天</strong> ，象征 <strong>天</strong> 的刚健、创始与恒常，象征 君父、创始，卦辞 <strong>元亨利贞</strong> 凝练了天（乾卦）的 <strong>四德</strong></p>
-<figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">乾。元，亨，利，贞。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：天行健，君子以自强不息。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>元</strong> ： 开始、元始、首，象征万物之始，天地的根本、事物的开端、本源。</li>
-<li><strong>亨</strong> ： 通、顺、亨通、亨达、通达、顺利，象征天道运行，四时不息，畅通无碍。</li>
-<li><strong>利</strong> ： 合宜、利益、有益、适宜，天道运行不息，滋养万物。</li>
-<li><strong>贞</strong> ： 正、固、坚守正道、贞固、恒常不变，如 贞洁、贞定。表明乾道虽健进，但必须守正，方能长久。</li>
-</ul>
-<p><strong>元</strong> 是创世之德，万物之本，是万物的起源，象征事物的开端、本源。如四季之 春 为一年之始，阳气初生、万物萌发，皆源于天的 创始之力。乾卦以 <strong>元</strong> 为始，确立了 <strong>天为万物之本</strong> 的认知 —— 没有天的 <strong>元</strong> ，便无后续的生长、亨通。人事上对应君子的 “初心” 与 “开创精神”，如创业之 “起步”、学业之 “启蒙”、品德之 “立身”，皆需以 “元” 为基：唯有确立 “正当的开端”（如初心向善、目标正向），后续行动才有根本。</p>
-<p><strong>亨</strong> 为 亨通之德，运行无阻，象征天道运行，四时不息，畅通无碍。日月交替、四季循环、风雨时至，皆按规律顺畅推进，不会因外力中断。这种 “亨通” 不是偶然，而是源于天的 “刚健有序”：阳刚之力推动规律运转，故能 “无往不通”。人事上对应君子 “顺势而为、通达无碍” 的能力，能 “循规律、合时宜”</p>
-<p><strong>利</strong> 乃适宜之德，滋养万物，天的运行不仅 “顺畅”，更能 “利及万物”，阳光滋养植物生长、雨水润泽大地、气候调节生灵作息，天不偏私，对万物皆有 “适宜的益处”，即 “普利万物”。这种 “利” 是 “无私的滋养”，而非 “索取回报”。人事上对应君子 “利他”“合宜” 的行为准则</p>
-<p><strong>贞</strong> 是 正固之德，恒常守道，天的运行虽 “刚健不息”，却始终遵循固定规律，日月不会偏离轨道、四季不会颠倒顺序、昼夜不会随意长短，这种 “恒常守正” 是天能 “长久存在” 的根本。“贞” 不是 “僵化”，而是 “守正基础上的不息”：规律不变，运行不止。人事上 对应君子 “坚守正道、持之以恒” 的修养 —— 面对诱惑不偏离初心（如富贵不淫、贫贱不移），面对挫折不放弃目标（如逆境不馁、顺境不骄）</p>
-<h2 id="初九"><a href="#初九" class="headerlink" title="初九"></a>初九</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">潜龙勿用。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：潜龙勿用，阳在下也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>龙</strong> 是乾卦得核心象征，代表 <strong>阳刚、刚健、进取</strong></li>
-</ul>
-<p>初九阳爻居阳位（初爻为阳位）， <strong>得正 却处卦之最下位</strong> ，象征 <strong>阳刚力量初萌却尚未成熟，需隐藏锋芒、积蓄力量，揭示了事物初创阶段 顺势蛰伏、不急于显用 的核心智慧。勿用 非 无用、不能用，而是 待时而用（不急于显露才华、不盲目施展力量），强调 时机未到、需克制锋芒</strong></p>
-<p>上与九四无应，势单力孤；下又无可据之地，动则招悔。故戒以 <strong>勿用</strong> 。</p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>潜龙勿用者，阳气始出，未可施用，宜潜藏也。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>君子处初，才德虽具，未得时位，故当潜藏以待时。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>潜龙，未可用也。盖才德在下，未得施行之地。</code></p>
-</li>
-</ul>
-<h2 id="九二"><a href="#九二" class="headerlink" title="九二"></a>九二</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">见龙在田，利见大人。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：见龙在田，德施普也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>见</strong> ： 通 现、显，出现、显现</li>
-<li><strong>田</strong> ： 田野、地面，为 <strong>初九潜藏地下得升级</strong> ，田野（地）是滋养万物、承载生长得场所，象征 <strong>适合初步施展能力的环境（非高位，而是 基础舞台）</strong></li>
-<li><strong>大人</strong> ： 有道之君、贤明之人、有才之人</li>
-<li><strong>德施普也</strong> ： 德，指才能、解决问题得能力、自身价值；施，施加、给与；普，广泛、普遍。君子初步展露才德，也不仅是 证明自己，更开始 为他人或环境创造价值，这是利见大人得根本原因。</li>
-</ul>
-<p>九二 阳爻居阴位，得中而不得位，象征 <strong>刚健力量已积累到可初步显露的程度，但需以谦逊姿态适配环境，借外力进一步成长</strong> 。通过 <strong>见龙在田</strong> 的意象，揭示了事物成长中期 <strong>适度显露、借力贵人、初施价值</strong> 的核心智慧</p>
-<p><strong>德施普也</strong> 是 <strong>利见大人</strong> 得根本原因，大人（贤能者）的核心诉求是 <strong>扶持能创造价值的潜力者，而不是帮助无产出的空想者</strong> 。你能为他人创造价值，他人才会为你提供资源。</p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>见龙在田，德泽已见，虽未居尊位，然利见大人，助于时也。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>龙在田，犹贤人在野。虽未升显，而见于时，利于见大人而施其德。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>九二以阳居阴，虽不当位，而得其中，故其德可施而见。</code></p>
-</li>
-</ul>
-<h2 id="九三"><a href="#九三" class="headerlink" title="九三"></a>九三</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">君子终日乾乾，夕惕若；厉，无咎。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：终日乾乾，反复道也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>乾乾</strong> ： 刚健不息、刚健勤勉、不懈怠（自强不息）。</li>
-<li><strong>夕惕若</strong> ： 惕，警惕、戒惧</li>
-<li><strong>历，无咎</strong> ： 历，危、险、艰难。咎，灾难、受难。尽管处于危险艰难的环境中（客观环境），但只要做到 <strong>终日乾乾、夕惕若</strong> ，就能规避过错、化险为夷，危险不会转化为实质性伤害。</li>
-<li><strong>反复道也</strong> ： 日日检点其行之道</li>
-</ul>
-<p>九三为下卦终位，处于承上启下得关键位，上接九二 <strong>见龙在田</strong> 的初显期，下启九四 <strong>或跃在渊</strong> 的突破期，是 <strong>刚健力量进入攻坚阶段，风险与机遇并存</strong> 的典型状态，其爻辞与象辞通过 <strong>终日乾乾，夕惕若</strong> 的行为描述，揭示了事物成长攻坚期 <strong>以勤补险、以慎避过、反复守道</strong> 的核心智慧</p>
-<p><strong>夕惕若</strong> 傍晚、夜晚为一天中易松懈的时段，象征 <strong>压力减弱、警惕性易下降的场景</strong> 。即使到了傍晚或放松时刻，君子仍需保持警惕审慎的姿态，不因 <strong>时段特殊 或 进展顺利</strong> 而放松风险意识。</p>
-<p>九三阳爻居阳位，得正，却处《周易》中 <strong>三多凶</strong> 的高危位置（下卦终位，需承担过渡压力），容易 <strong>险中求进</strong> 。 <strong>君子虽已具备一定实力，但面临 <em>进则有险、退则停滞</em> 的困境，需以 <em>昼夜不懈的勤勉 与 时刻警惕的审慎</em> 化解风险</strong> 。 <strong>九三爻得正</strong> 象征 <strong>君子有 守正 的内在特质</strong> ，而 <strong>终日乾乾、夕惕若 是 守正 的外在表现，可化解爻位的 厉</strong></p>
-<p><strong>终日乾乾，反复道也</strong> 君子全天的刚健勤勉，并非 盲目努力，而是 反复践行正道、不断修正偏差 的过程： <strong>反复 不是 重复无效劳动，而是 在实践中持续回归正道、强化对规律的把握；道 即 乾卦的刚健守正之道（如个人成长的规律、事业发展的逻辑）。</strong> 这是 <strong>历，无咎</strong> 得核心原因。类似 <strong>吾日三省吾身</strong> 。</p>
-<p><strong>终日乾乾，夕惕若，是 反复道 得具体实现</strong></p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>九三处下之上，志在进而未得位，故当乾乾不息，以夕惕若也。</code></p>
-<blockquote>
-<p><code>未得位</code> ，此处的 <strong>未得位</strong> ，非指 <strong>爻位（爻位而论，九三爻阳爻居阳位，属得位），而是指 时位（地位）</strong> 。王弼注： <code>三居下体之极，处上体之下，履重刚之险，而未履乎尊位。</code> ，孔颖达疏： <code>未得王者之位，故须乾乾不息，至于夕犹惕惧也。</code></p>
-<p>古人称 <strong>未得位</strong> ，是强调九三 虽有 <strong>得位</strong> 之质，却未得 <strong>稳固层级之位</strong> —— 它的 位 是 过渡性的、有风险的，而非 终极性的、安全的，故需 <strong>乾乾不息、夕惕若</strong> 以应对过渡期的不确定性，避免因 <strong>位不稳</strong> 而坠落。本质是说九三 虽得刚健之位，却未得 刚柔适配之位 —— 它的 位 在 功能上有欠缺，需以 乾乾不息的勤勉 强化刚健，以 <strong>夕惕若</strong> 的审慎 补充柔婉，才能让 位 的功能完整，避免因 功能不足 而 有悔。</p>
-<p><strong>九三的 阳刚之性 决定了它 志在向上突破（向九四、九五的高位迈进），但当前的 位（下卦终位）尚不足以支撑其 进 的目标</strong></p>
-<table>
-<thead>
-<tr>
-<th>解读维度</th>
-<th>结论</th>
-<th>核心依据</th>
-<th>古人注解的侧重</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>形式当位（爻性 - 爻位匹配）</td>
-<td>得位</td>
-<td>阳爻（九）居阳位（三）</td>
-<td></td>
-</tr>
-<tr>
-<td>时位稳固（位的层级与安全）</td>
-<td>未得位</td>
-<td>下卦终位、三多凶，过渡性强</td>
-<td>强调 “位不稳”，需警惕风险</td>
-</tr>
-<tr>
-<td>功能适配（爻性 - 时势需求）</td>
-<td>未得位</td>
-<td>需刚柔相济，纯刚有缺</td>
-<td>强调 “功能缺”，需勤慎补位</td>
-</tr>
-<tr>
-<td>志位匹配（志与位的差距）</td>
-<td>未得位</td>
-<td>志在进阶，当前位不足支撑</td>
-<td>强调 “志位差”，需积累突破</td>
-</tr>
-</tbody></table>
-</blockquote>
-</li>
-<li><p>程颐</p>
-<p>  <code>九三居下卦之上，进退危疑之间，故其戒在勤勉而不懈。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>乾乾，谓自强不息。夕惕若，恐惧以自守。居是位也，危而不安，能如此则无咎矣。</code></p>
-</li>
-</ul>
-<h2 id="九四"><a href="#九四" class="headerlink" title="九四"></a>九四</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">或跃在渊，无咎。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：或跃在渊，进无咎也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>或</strong> ： 或许、可能，疑而未决之辞，表示 “（根据时机选择）可跃、可不跃”，可进可退。</li>
-<li><strong>跃</strong> ： 腾跃向上，跳跃、突破、更进一步。是对九三 <strong>攻坚积累，反复道</strong> 的升华</li>
-<li><strong>渊</strong> ： 深潭、深渊，喻九四所处之位仍带 “渊” 之险。</li>
-</ul>
-<p>九四以阳居阴位，已进入上卦之初，离天位（九五，君位）仅一步，却仍在渊之上沿，进退之际，最宜审势。跃与未跃之间：时机将熟而未熟，可进可止；关键在于 <strong>量其力、审其时</strong> 。 一旦进，则乘势而上，无咎；即使暂缓，也因准备充分（反复道也），同样无咎。</p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>或跃在渊，进退之间也。时未可大用，进退以时，故无咎</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>龙之跃，欲出也；在渊，未出也。进退之际，审时而行，故无咎。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>或跃在渊，犹未出也。进退以时，则无咎矣。</code></p>
-</li>
-</ul>
-<h2 id="九五"><a href="#九五" class="headerlink" title="九五"></a>九五</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">飞龙在天，利见大人。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：飞龙在天，大人造也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><p><strong>飞龙</strong> ： 是乾卦 <strong>龙爻</strong> 的终极形态，区别于 <strong>初九潜龙（隐藏）、九二 见龙（初显）、九三 乾乾（攻坚）、九四 或跃（突破）， 飞龙 象征 刚健力量完全成熟，摆脱束缚、自由翱翔，如同历经磨砺的雄鹰冲上云霄，可尽情施展飞行能力</strong></p>
-</li>
-<li><p><strong>在天</strong> ： 最适宜施展的环境， <strong>天 代表 广阔、高远、契合规律</strong> ，象征君子或事业所处的 <strong>天时、地利、人和</strong></p>
-</li>
-<li><p><strong>利见大人</strong> ： 此处得 利见大人 和 九二爻得 利见大人 有本质得不同， <strong>九二利见大人 是 下位者寻求上位贤能的助力；九五 利见大人 是 上位者主动汇聚并成就贤能</strong> 。</p>
-</li>
-<li><p><strong>飞龙在天，大人造也</strong> ： 九五的巅峰状态，是 <strong>大人主动造就的结果</strong> ；同时， <strong>九五作为 大人，也需承担 造就更多大人 的使命，造 是 双向互动、持续成就 的动态过程。</strong> 处于高位之时，既要广纳贤才，又要培养贤才</p>
-</li>
-</ul>
-<p>造得本质，是形成良性的人才培养循环机制，自己被造就，成功后也要造就人才，才能持续保持巅峰状态，长久延续。</p>
-<p>九五在乾卦中 <strong>得正得中</strong> ，五爻是君位（象征核心领导力），阳爻居阳位为得正（行为符合身份，不偏不倚），居上卦中位为得中（态度适中，不刚不柔）</p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>龙德既盛，飞而在天，乃大人之时也。大人者，乾之德也。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>九五居尊，阳刚中正，乾之全德，故为飞龙在天之象。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>九五之爻，乾道之至，得位得中，故为飞龙在天，大人之象。</code></p>
-</li>
-</ul>
-<h2 id="上九"><a href="#上九" class="headerlink" title="上九"></a>上九</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">亢龙有悔。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：亢龙有悔，盈不可久也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>亢</strong> ： 高亢、过盛、过高、过极。</li>
-<li><strong>有悔</strong> ： 因行为失当导致的过失、灾患、困局、悔恨。阳极而生变，盛极则衰，故 <strong>有悔</strong></li>
-</ul>
-<p>上九为乾卦最上爻，进无可进，象征事物发展到极致。 <strong>若过则 物极必反、极盛而衰</strong> 。上九的 <strong>有悔</strong> ，根源在于 <strong>盈（满）</strong> ，而 满 的状态必然无法长久，最终会因 极则必反 走向衰落。</p>
-<p>上九阳爻居阴位，阳刚本因以阴柔调和，上九却 <strong>阳刚过极，无视阴柔，陷入绝境</strong></p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>亢，过也。阳穷于上，过亢无应，故有悔也。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>龙德至此则亢，不知退损，必有悔矣。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>六爻皆阳，至于上九而无所止，亢而无应，过也。盈不可久，故有悔也。</code></p>
-</li>
-</ul>
-]]></content>
-      <categories>
-        <category>易学</category>
-      </categories>
-  </entry>
-  <entry>
     <title>六十四卦之山地剥</title>
     <url>/20251009153340/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="山地剥"><a href="#山地剥" class="headerlink" title="山地剥"></a>山地剥</h1><p><img src="https://i.0920811.xyz/img_363.png"></p>
@@ -39132,6 +38925,213 @@ width: 20%;
 </li>
 <li><p>朱熹</p>
 <p>  <code>不事王侯，高尚其事，言其超然独立，不为权势所累。</code></p>
+</li>
+</ul>
+]]></content>
+      <categories>
+        <category>易学</category>
+      </categories>
+  </entry>
+  <entry>
+    <title>六十四卦之乾为天</title>
+    <url>/20250828163229/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="乾为天"><a href="#乾为天" class="headerlink" title="乾为天"></a>乾为天</h1><p><img src="https://i.0920811.xyz/img_341.png"></p>
+<p>乾卦是《易经》六十四卦的第一卦，六爻皆阳，纯阳之象，代表 <strong>天</strong> ，象征 <strong>天</strong> 的刚健、创始与恒常，象征 君父、创始，卦辞 <strong>元亨利贞</strong> 凝练了天（乾卦）的 <strong>四德</strong></p>
+<figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">乾。元，亨，利，贞。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：天行健，君子以自强不息。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>元</strong> ： 开始、元始、首，象征万物之始，天地的根本、事物的开端、本源。</li>
+<li><strong>亨</strong> ： 通、顺、亨通、亨达、通达、顺利，象征天道运行，四时不息，畅通无碍。</li>
+<li><strong>利</strong> ： 合宜、利益、有益、适宜，天道运行不息，滋养万物。</li>
+<li><strong>贞</strong> ： 正、固、坚守正道、贞固、恒常不变，如 贞洁、贞定。表明乾道虽健进，但必须守正，方能长久。</li>
+</ul>
+<p><strong>元</strong> 是创世之德，万物之本，是万物的起源，象征事物的开端、本源。如四季之 春 为一年之始，阳气初生、万物萌发，皆源于天的 创始之力。乾卦以 <strong>元</strong> 为始，确立了 <strong>天为万物之本</strong> 的认知 —— 没有天的 <strong>元</strong> ，便无后续的生长、亨通。人事上对应君子的 “初心” 与 “开创精神”，如创业之 “起步”、学业之 “启蒙”、品德之 “立身”，皆需以 “元” 为基：唯有确立 “正当的开端”（如初心向善、目标正向），后续行动才有根本。</p>
+<p><strong>亨</strong> 为 亨通之德，运行无阻，象征天道运行，四时不息，畅通无碍。日月交替、四季循环、风雨时至，皆按规律顺畅推进，不会因外力中断。这种 “亨通” 不是偶然，而是源于天的 “刚健有序”：阳刚之力推动规律运转，故能 “无往不通”。人事上对应君子 “顺势而为、通达无碍” 的能力，能 “循规律、合时宜”</p>
+<p><strong>利</strong> 乃适宜之德，滋养万物，天的运行不仅 “顺畅”，更能 “利及万物”，阳光滋养植物生长、雨水润泽大地、气候调节生灵作息，天不偏私，对万物皆有 “适宜的益处”，即 “普利万物”。这种 “利” 是 “无私的滋养”，而非 “索取回报”。人事上对应君子 “利他”“合宜” 的行为准则</p>
+<p><strong>贞</strong> 是 正固之德，恒常守道，天的运行虽 “刚健不息”，却始终遵循固定规律，日月不会偏离轨道、四季不会颠倒顺序、昼夜不会随意长短，这种 “恒常守正” 是天能 “长久存在” 的根本。“贞” 不是 “僵化”，而是 “守正基础上的不息”：规律不变，运行不止。人事上 对应君子 “坚守正道、持之以恒” 的修养 —— 面对诱惑不偏离初心（如富贵不淫、贫贱不移），面对挫折不放弃目标（如逆境不馁、顺境不骄）</p>
+<h2 id="初九"><a href="#初九" class="headerlink" title="初九"></a>初九</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">潜龙勿用。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：潜龙勿用，阳在下也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>龙</strong> 是乾卦得核心象征，代表 <strong>阳刚、刚健、进取</strong></li>
+</ul>
+<p>初九阳爻居阳位（初爻为阳位）， <strong>得正 却处卦之最下位</strong> ，象征 <strong>阳刚力量初萌却尚未成熟，需隐藏锋芒、积蓄力量，揭示了事物初创阶段 顺势蛰伏、不急于显用 的核心智慧。勿用 非 无用、不能用，而是 待时而用（不急于显露才华、不盲目施展力量），强调 时机未到、需克制锋芒</strong></p>
+<p>上与九四无应，势单力孤；下又无可据之地，动则招悔。故戒以 <strong>勿用</strong> 。</p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>潜龙勿用者，阳气始出，未可施用，宜潜藏也。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>君子处初，才德虽具，未得时位，故当潜藏以待时。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>潜龙，未可用也。盖才德在下，未得施行之地。</code></p>
+</li>
+</ul>
+<h2 id="九二"><a href="#九二" class="headerlink" title="九二"></a>九二</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">见龙在田，利见大人。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：见龙在田，德施普也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>见</strong> ： 通 现、显，出现、显现</li>
+<li><strong>田</strong> ： 田野、地面，为 <strong>初九潜藏地下得升级</strong> ，田野（地）是滋养万物、承载生长得场所，象征 <strong>适合初步施展能力的环境（非高位，而是 基础舞台）</strong></li>
+<li><strong>大人</strong> ： 有道之君、贤明之人、有才之人</li>
+<li><strong>德施普也</strong> ： 德，指才能、解决问题得能力、自身价值；施，施加、给与；普，广泛、普遍。君子初步展露才德，也不仅是 证明自己，更开始 为他人或环境创造价值，这是利见大人得根本原因。</li>
+</ul>
+<p>九二 阳爻居阴位，得中而不得位，象征 <strong>刚健力量已积累到可初步显露的程度，但需以谦逊姿态适配环境，借外力进一步成长</strong> 。通过 <strong>见龙在田</strong> 的意象，揭示了事物成长中期 <strong>适度显露、借力贵人、初施价值</strong> 的核心智慧</p>
+<p><strong>德施普也</strong> 是 <strong>利见大人</strong> 得根本原因，大人（贤能者）的核心诉求是 <strong>扶持能创造价值的潜力者，而不是帮助无产出的空想者</strong> 。你能为他人创造价值，他人才会为你提供资源。</p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>见龙在田，德泽已见，虽未居尊位，然利见大人，助于时也。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>龙在田，犹贤人在野。虽未升显，而见于时，利于见大人而施其德。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>九二以阳居阴，虽不当位，而得其中，故其德可施而见。</code></p>
+</li>
+</ul>
+<h2 id="九三"><a href="#九三" class="headerlink" title="九三"></a>九三</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">君子终日乾乾，夕惕若；厉，无咎。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：终日乾乾，反复道也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>乾乾</strong> ： 刚健不息、刚健勤勉、不懈怠（自强不息）。</li>
+<li><strong>夕惕若</strong> ： 惕，警惕、戒惧</li>
+<li><strong>历，无咎</strong> ： 历，危、险、艰难。咎，灾难、受难。尽管处于危险艰难的环境中（客观环境），但只要做到 <strong>终日乾乾、夕惕若</strong> ，就能规避过错、化险为夷，危险不会转化为实质性伤害。</li>
+<li><strong>反复道也</strong> ： 日日检点其行之道</li>
+</ul>
+<p>九三为下卦终位，处于承上启下得关键位，上接九二 <strong>见龙在田</strong> 的初显期，下启九四 <strong>或跃在渊</strong> 的突破期，是 <strong>刚健力量进入攻坚阶段，风险与机遇并存</strong> 的典型状态，其爻辞与象辞通过 <strong>终日乾乾，夕惕若</strong> 的行为描述，揭示了事物成长攻坚期 <strong>以勤补险、以慎避过、反复守道</strong> 的核心智慧</p>
+<p><strong>夕惕若</strong> 傍晚、夜晚为一天中易松懈的时段，象征 <strong>压力减弱、警惕性易下降的场景</strong> 。即使到了傍晚或放松时刻，君子仍需保持警惕审慎的姿态，不因 <strong>时段特殊 或 进展顺利</strong> 而放松风险意识。</p>
+<p>九三阳爻居阳位，得正，却处《周易》中 <strong>三多凶</strong> 的高危位置（下卦终位，需承担过渡压力），容易 <strong>险中求进</strong> 。 <strong>君子虽已具备一定实力，但面临 <em>进则有险、退则停滞</em> 的困境，需以 <em>昼夜不懈的勤勉 与 时刻警惕的审慎</em> 化解风险</strong> 。 <strong>九三爻得正</strong> 象征 <strong>君子有 守正 的内在特质</strong> ，而 <strong>终日乾乾、夕惕若 是 守正 的外在表现，可化解爻位的 厉</strong></p>
+<p><strong>终日乾乾，反复道也</strong> 君子全天的刚健勤勉，并非 盲目努力，而是 反复践行正道、不断修正偏差 的过程： <strong>反复 不是 重复无效劳动，而是 在实践中持续回归正道、强化对规律的把握；道 即 乾卦的刚健守正之道（如个人成长的规律、事业发展的逻辑）。</strong> 这是 <strong>历，无咎</strong> 得核心原因。类似 <strong>吾日三省吾身</strong> 。</p>
+<p><strong>终日乾乾，夕惕若，是 反复道 得具体实现</strong></p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>九三处下之上，志在进而未得位，故当乾乾不息，以夕惕若也。</code></p>
+<blockquote>
+<p><code>未得位</code> ，此处的 <strong>未得位</strong> ，非指 <strong>爻位（爻位而论，九三爻阳爻居阳位，属得位），而是指 时位（地位）</strong> 。王弼注： <code>三居下体之极，处上体之下，履重刚之险，而未履乎尊位。</code> ，孔颖达疏： <code>未得王者之位，故须乾乾不息，至于夕犹惕惧也。</code></p>
+<p>古人称 <strong>未得位</strong> ，是强调九三 虽有 <strong>得位</strong> 之质，却未得 <strong>稳固层级之位</strong> —— 它的 位 是 过渡性的、有风险的，而非 终极性的、安全的，故需 <strong>乾乾不息、夕惕若</strong> 以应对过渡期的不确定性，避免因 <strong>位不稳</strong> 而坠落。本质是说九三 虽得刚健之位，却未得 刚柔适配之位 —— 它的 位 在 功能上有欠缺，需以 乾乾不息的勤勉 强化刚健，以 <strong>夕惕若</strong> 的审慎 补充柔婉，才能让 位 的功能完整，避免因 功能不足 而 有悔。</p>
+<p><strong>九三的 阳刚之性 决定了它 志在向上突破（向九四、九五的高位迈进），但当前的 位（下卦终位）尚不足以支撑其 进 的目标</strong></p>
+<table>
+<thead>
+<tr>
+<th>解读维度</th>
+<th>结论</th>
+<th>核心依据</th>
+<th>古人注解的侧重</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>形式当位（爻性 - 爻位匹配）</td>
+<td>得位</td>
+<td>阳爻（九）居阳位（三）</td>
+<td></td>
+</tr>
+<tr>
+<td>时位稳固（位的层级与安全）</td>
+<td>未得位</td>
+<td>下卦终位、三多凶，过渡性强</td>
+<td>强调 “位不稳”，需警惕风险</td>
+</tr>
+<tr>
+<td>功能适配（爻性 - 时势需求）</td>
+<td>未得位</td>
+<td>需刚柔相济，纯刚有缺</td>
+<td>强调 “功能缺”，需勤慎补位</td>
+</tr>
+<tr>
+<td>志位匹配（志与位的差距）</td>
+<td>未得位</td>
+<td>志在进阶，当前位不足支撑</td>
+<td>强调 “志位差”，需积累突破</td>
+</tr>
+</tbody></table>
+</blockquote>
+</li>
+<li><p>程颐</p>
+<p>  <code>九三居下卦之上，进退危疑之间，故其戒在勤勉而不懈。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>乾乾，谓自强不息。夕惕若，恐惧以自守。居是位也，危而不安，能如此则无咎矣。</code></p>
+</li>
+</ul>
+<h2 id="九四"><a href="#九四" class="headerlink" title="九四"></a>九四</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">或跃在渊，无咎。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：或跃在渊，进无咎也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>或</strong> ： 或许、可能，疑而未决之辞，表示 “（根据时机选择）可跃、可不跃”，可进可退。</li>
+<li><strong>跃</strong> ： 腾跃向上，跳跃、突破、更进一步。是对九三 <strong>攻坚积累，反复道</strong> 的升华</li>
+<li><strong>渊</strong> ： 深潭、深渊，喻九四所处之位仍带 “渊” 之险。</li>
+</ul>
+<p>九四以阳居阴位，已进入上卦之初，离天位（九五，君位）仅一步，却仍在渊之上沿，进退之际，最宜审势。跃与未跃之间：时机将熟而未熟，可进可止；关键在于 <strong>量其力、审其时</strong> 。 一旦进，则乘势而上，无咎；即使暂缓，也因准备充分（反复道也），同样无咎。</p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>或跃在渊，进退之间也。时未可大用，进退以时，故无咎</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>龙之跃，欲出也；在渊，未出也。进退之际，审时而行，故无咎。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>或跃在渊，犹未出也。进退以时，则无咎矣。</code></p>
+</li>
+</ul>
+<h2 id="九五"><a href="#九五" class="headerlink" title="九五"></a>九五</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">飞龙在天，利见大人。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：飞龙在天，大人造也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><p><strong>飞龙</strong> ： 是乾卦 <strong>龙爻</strong> 的终极形态，区别于 <strong>初九潜龙（隐藏）、九二 见龙（初显）、九三 乾乾（攻坚）、九四 或跃（突破）， 飞龙 象征 刚健力量完全成熟，摆脱束缚、自由翱翔，如同历经磨砺的雄鹰冲上云霄，可尽情施展飞行能力</strong></p>
+</li>
+<li><p><strong>在天</strong> ： 最适宜施展的环境， <strong>天 代表 广阔、高远、契合规律</strong> ，象征君子或事业所处的 <strong>天时、地利、人和</strong></p>
+</li>
+<li><p><strong>利见大人</strong> ： 此处得 利见大人 和 九二爻得 利见大人 有本质得不同， <strong>九二利见大人 是 下位者寻求上位贤能的助力；九五 利见大人 是 上位者主动汇聚并成就贤能</strong> 。</p>
+</li>
+<li><p><strong>飞龙在天，大人造也</strong> ： 九五的巅峰状态，是 <strong>大人主动造就的结果</strong> ；同时， <strong>九五作为 大人，也需承担 造就更多大人 的使命，造 是 双向互动、持续成就 的动态过程。</strong> 处于高位之时，既要广纳贤才，又要培养贤才</p>
+</li>
+</ul>
+<p>造得本质，是形成良性的人才培养循环机制，自己被造就，成功后也要造就人才，才能持续保持巅峰状态，长久延续。</p>
+<p>九五在乾卦中 <strong>得正得中</strong> ，五爻是君位（象征核心领导力），阳爻居阳位为得正（行为符合身份，不偏不倚），居上卦中位为得中（态度适中，不刚不柔）</p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>龙德既盛，飞而在天，乃大人之时也。大人者，乾之德也。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>九五居尊，阳刚中正，乾之全德，故为飞龙在天之象。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>九五之爻，乾道之至，得位得中，故为飞龙在天，大人之象。</code></p>
+</li>
+</ul>
+<h2 id="上九"><a href="#上九" class="headerlink" title="上九"></a>上九</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">亢龙有悔。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：亢龙有悔，盈不可久也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>亢</strong> ： 高亢、过盛、过高、过极。</li>
+<li><strong>有悔</strong> ： 因行为失当导致的过失、灾患、困局、悔恨。阳极而生变，盛极则衰，故 <strong>有悔</strong></li>
+</ul>
+<p>上九为乾卦最上爻，进无可进，象征事物发展到极致。 <strong>若过则 物极必反、极盛而衰</strong> 。上九的 <strong>有悔</strong> ，根源在于 <strong>盈（满）</strong> ，而 满 的状态必然无法长久，最终会因 极则必反 走向衰落。</p>
+<p>上九阳爻居阴位，阳刚本因以阴柔调和，上九却 <strong>阳刚过极，无视阴柔，陷入绝境</strong></p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>亢，过也。阳穷于上，过亢无应，故有悔也。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>龙德至此则亢，不知退损，必有悔矣。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>六爻皆阳，至于上九而无所止，亢而无应，过也。盈不可久，故有悔也。</code></p>
 </li>
 </ul>
 ]]></content>
