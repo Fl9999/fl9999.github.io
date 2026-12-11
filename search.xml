@@ -17792,95 +17792,6 @@ width: 20%;
       </tags>
   </entry>
   <entry>
-    <title>Kubernetes 网络数据包抓包分析</title>
-    <url>/202210250956/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
-<li>Centos7</li>
-<li>Kubernetes 1.21</li>
-<li>flannel 0.20</li>
-</ul>
-<p>为观察 Kubernetes 集群中跨主机 POD 之间的网络通信数据流，本文通过 tcpdump 抓包，对数据流向进行记录观察。</p>
-<p>本示例中的 Kubernetes 集群由以下节点组成：</p>
-<table>
-<thead>
-<tr>
-<th>节点主机名</th>
-<th>节点角色</th>
-<th>节点 IP</th>
-<th>节点上测试 POD IP</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>master</td>
-<td>master</td>
-<td>eth0： 10.150.0.21</td>
-<td>10.244.0.2</td>
-</tr>
-<tr>
-<td>worker1</td>
-<td>worker</td>
-<td>eth0： 10.150.0.19</td>
-<td>10.244.1.38</td>
-</tr>
-<tr>
-<td>worker2</td>
-<td>worker</td>
-<td>eth0： 10.150.0.20</td>
-<td>10.244.2.27</td>
-</tr>
-</tbody></table>
-<h1 id="Flannel-简介"><a href="#Flannel-简介" class="headerlink" title="Flannel 简介"></a>Flannel 简介</h1><p>Kubernetes 系统上 POD 网络的实现依赖于第三方插件，Kubernetes 只负责提供了 CNI（容器网络接口），只要符合 CNI 规则的第三方插件都可以用于为 POD 提供网络实现。而 Flannel 是由 CoreOS 主推的目前比较主流的容器网络解决方案。</p>
-<p>Flannel 支持三种不同后端实现，分别是：</p>
-<ul>
-<li>UDP</li>
-<li>VXLAN</li>
-<li>host-gw</li>
-</ul>
-<p>UDP 是 Flannel 项目最早支持的一种方式，是性能最差的方式，目前已被废弃。</p>
-<p>用的最多的是 VXLAN 和 host-gw 模式的部署。</p>
-<span id="more"></span>
-
-<h2 id="VXLAN"><a href="#VXLAN" class="headerlink" title="VXLAN"></a>VXLAN</h2><p>Flannel 默认使用 VXLAN 模式。flannel 运行后，在各个宿主机配置了一个网络接口 <code>flannel.1</code></p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">ifconfig flannel.1</span></span><br><span class="line">flannel.1: flags=4163&lt;UP,BROADCAST,RUNNING,MULTICAST&gt;  mtu 1410</span><br><span class="line">        inet 10.244.0.0  netmask 255.255.255.255  broadcast 0.0.0.0</span><br><span class="line">        inet6 fe80::7c63:25ff:fea9:a780  prefixlen 64  scopeid 0x20&lt;link&gt;</span><br><span class="line">        ether 7e:63:25:a9:a7:80  txqueuelen 0  (Ethernet)</span><br><span class="line">        RX packets 2857781  bytes 1505969406 (1.4 GiB)</span><br><span class="line">        RX errors 0  dropped 0  overruns 0  frame 0</span><br><span class="line">        TX packets 1946111  bytes 1603736503 (1.4 GiB)</span><br><span class="line">        TX errors 0  dropped 8 overruns 0  carrier 0  collisions 0</span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<p>默认分配给集群 POD 的网段为 <code>10.244.0.0/16</code></p>
-<p>flannel 给 master 节点配置的 Pod 网络为 <code>10.244.0.0/24</code> 段，给 <code>worker1</code> 节点配置的 Pod 网络为 <code>10.244.1.0/24</code> 段，如果有更多的节点，以此类推。</p>
-<p>当有容器运行之后，flannel 会在节点上配置虚拟接口 <code>cni0</code> ，比如在节点 <code>worker1</code> ，IP 地址默认为 <code>10.244.1.1</code> ，在 master 节点上 IP 为 <code>10.244.0.1</code> 。</p>
-<p>此 <code>cni0</code> 接口是一个网桥设备，会作为此节点上的 POD 的默认网关</p>
-<p>在 POD 启动时，flannel 会创建一对 veth 虚拟设备，一端连接到容器，一端连接到 <code>cni0</code></p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">ifconfig cni0</span></span><br><span class="line">cni0: flags=4163&lt;UP,BROADCAST,RUNNING,MULTICAST&gt;  mtu 1410</span><br><span class="line">        inet 10.244.0.1  netmask 255.255.255.0  broadcast 10.244.0.255</span><br><span class="line">        inet6 fe80::f054:6bff:fe0e:f9ef  prefixlen 64  scopeid 0x20&lt;link&gt;</span><br><span class="line">        ether f2:54:6b:0e:f9:ef  txqueuelen 1000  (Ethernet)</span><br><span class="line">        RX packets 3795780  bytes 469016599 (447.2 MiB)</span><br><span class="line">        RX errors 0  dropped 0  overruns 0  frame 0</span><br><span class="line">        TX packets 3832558  bytes 408850763 (389.9 MiB)</span><br><span class="line">        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0</span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<p>一旦节点启动并加入集群后，其他节点上的 flanneld 会添加路由规则，将到其他节点上的 POD 网段的流量路由到本节点的 flannel.1 接口，即进入二层隧道，然后封装 VXLAN 包，到达目标节点后(pod 网段和节点 ip 的映射关系，flannel 保存在 etcd 或者 k8s 中)，由目标节点上的 flannel.1 解封装，这就是 flannel 默认的 VXLAN 模式</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">ip route show</span></span><br><span class="line">default via 10.150.0.1 dev eth0 </span><br><span class="line">10.150.0.1 dev eth0 scope link </span><br><span class="line">10.244.0.0/24 dev cni0 proto kernel scope link src 10.244.0.1 </span><br><span class="line">10.244.1.0/24 via 10.244.1.0 dev flannel.1 onlink </span><br><span class="line">10.244.2.0/24 via 10.244.2.0 dev flannel.1 onlink </span><br><span class="line">169.254.0.0/16 dev eth0 scope link metric 1002 </span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<p>由于 VXLAN 额外的封包解包，导致其性能较差，所以 Flannel 就有了 <code>host-gw</code> 模式，即把宿主机当作网关，除了本地路由之外没有额外开销，性能和 calico 差不多，由于没有叠加来实现报文转发，这样会导致路由表庞大。因为一个节点对应一个网络，也就对应一条路由条目。</p>
-<p><code>host-gw</code> 虽然比 VXLAN 网络性能要强很多，但是种方式有个缺陷： <strong>要求各物理节点必须在同一个二层网络中</strong> 。物理节点必须在同一网段中。这样会使得一个网段中的主机量会非常多，万一发一个广播报文就会产生干扰。在私有云场景下，宿主机不在同一网段是很常见的状态，所以就不能使用 <code>host-gw</code> 了。</p>
-<p>VXLAN 还有另外一种功能，VXLAN 也支持类似 host-gw 的方案，如果两个节点在同一网段时使用 host-gw 通信，如果不在同一网段中，即当前 pod 所在节点与目标 pod 所在节点中间有路由器，就使用 VXLAN 这种方式，使用叠加网络。</p>
-<p>结合了 Host-gw 和 VXLAN，这就是 VXLAN 的 <code>Directrouting</code> 模式</p>
-<p>因此 Flannel 的 VXLAN 模式有两种：</p>
-<ul>
-<li>VXLAN： 原生的 VXLAN，即扩展的虚拟 LAN</li>
-<li>Directrouting：直接路由型</li>
-</ul>
-<p>配置 Directrouting 模式</p>
-<p>修改 <code>kube-flannel.yml</code> ，修改以下内容：</p>
-<figure class="highlight yaml"><figcaption><span>kube-flannel.yml</span></figcaption><table><tr><td class="code"><pre><span class="line"><span class="attr">net-conf.json:</span> <span class="string">|</span></span><br><span class="line"><span class="string">  &#123;</span></span><br><span class="line"><span class="string">    &quot;Network&quot;: &quot;10.244.0.0/16&quot;,</span></span><br><span class="line"><span class="string">    &quot;Backend&quot;: &#123;</span></span><br><span class="line"><span class="string">      &quot;Type&quot;: &quot;vxlan&quot;,</span></span><br><span class="line"><span class="string">      &quot;Directrouting&quot;: true</span></span><br><span class="line"><span class="string">    &#125;</span></span><br><span class="line"><span class="string">  &#125;</span></span><br><span class="line"><span class="string"></span></span><br></pre></td></tr></table></figure>
-
-<h1 id="抓包示例"><a href="#抓包示例" class="headerlink" title="抓包示例"></a>抓包示例</h1><p>在 Flannel 的 VXLAN 模式下，overlay 流量需要通过节点的 <code>8472/udp</code> 端口（隧道）进行跨节点通信，如果跨节点 POD 网络通信存在异常，可以在两个节点上对 <code>8472/udp</code> 抓包观察流量</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">tcpdump -i eth0 -nnn &#x27;udp port 8472 and host 10.150.0.19&#x27;</span><br></pre></td></tr></table></figure>
-
-<h1 id="参考链接"><a href="#参考链接" class="headerlink" title="参考链接"></a>参考链接</h1><p><a href="https://juejin.cn/post/6963106745468059684">详解Kubernetes网络原理</a></p>
-]]></content>
-      <categories>
-        <category>Kubernetes</category>
-      </categories>
-      <tags>
-        <tag>Kubernetes</tag>
-        <tag>tcpdump</tag>
-        <tag>Flannel</tag>
-      </tags>
-  </entry>
-  <entry>
     <title>Kubernetes 网络</title>
     <url>/202212020941/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
@@ -18046,6 +17957,95 @@ width: 20%;
       </categories>
       <tags>
         <tag>Kubernetes</tag>
+      </tags>
+  </entry>
+  <entry>
+    <title>Kubernetes 网络数据包抓包分析</title>
+    <url>/202210250956/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
+<li>Centos7</li>
+<li>Kubernetes 1.21</li>
+<li>flannel 0.20</li>
+</ul>
+<p>为观察 Kubernetes 集群中跨主机 POD 之间的网络通信数据流，本文通过 tcpdump 抓包，对数据流向进行记录观察。</p>
+<p>本示例中的 Kubernetes 集群由以下节点组成：</p>
+<table>
+<thead>
+<tr>
+<th>节点主机名</th>
+<th>节点角色</th>
+<th>节点 IP</th>
+<th>节点上测试 POD IP</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>master</td>
+<td>master</td>
+<td>eth0： 10.150.0.21</td>
+<td>10.244.0.2</td>
+</tr>
+<tr>
+<td>worker1</td>
+<td>worker</td>
+<td>eth0： 10.150.0.19</td>
+<td>10.244.1.38</td>
+</tr>
+<tr>
+<td>worker2</td>
+<td>worker</td>
+<td>eth0： 10.150.0.20</td>
+<td>10.244.2.27</td>
+</tr>
+</tbody></table>
+<h1 id="Flannel-简介"><a href="#Flannel-简介" class="headerlink" title="Flannel 简介"></a>Flannel 简介</h1><p>Kubernetes 系统上 POD 网络的实现依赖于第三方插件，Kubernetes 只负责提供了 CNI（容器网络接口），只要符合 CNI 规则的第三方插件都可以用于为 POD 提供网络实现。而 Flannel 是由 CoreOS 主推的目前比较主流的容器网络解决方案。</p>
+<p>Flannel 支持三种不同后端实现，分别是：</p>
+<ul>
+<li>UDP</li>
+<li>VXLAN</li>
+<li>host-gw</li>
+</ul>
+<p>UDP 是 Flannel 项目最早支持的一种方式，是性能最差的方式，目前已被废弃。</p>
+<p>用的最多的是 VXLAN 和 host-gw 模式的部署。</p>
+<span id="more"></span>
+
+<h2 id="VXLAN"><a href="#VXLAN" class="headerlink" title="VXLAN"></a>VXLAN</h2><p>Flannel 默认使用 VXLAN 模式。flannel 运行后，在各个宿主机配置了一个网络接口 <code>flannel.1</code></p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">ifconfig flannel.1</span></span><br><span class="line">flannel.1: flags=4163&lt;UP,BROADCAST,RUNNING,MULTICAST&gt;  mtu 1410</span><br><span class="line">        inet 10.244.0.0  netmask 255.255.255.255  broadcast 0.0.0.0</span><br><span class="line">        inet6 fe80::7c63:25ff:fea9:a780  prefixlen 64  scopeid 0x20&lt;link&gt;</span><br><span class="line">        ether 7e:63:25:a9:a7:80  txqueuelen 0  (Ethernet)</span><br><span class="line">        RX packets 2857781  bytes 1505969406 (1.4 GiB)</span><br><span class="line">        RX errors 0  dropped 0  overruns 0  frame 0</span><br><span class="line">        TX packets 1946111  bytes 1603736503 (1.4 GiB)</span><br><span class="line">        TX errors 0  dropped 8 overruns 0  carrier 0  collisions 0</span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<p>默认分配给集群 POD 的网段为 <code>10.244.0.0/16</code></p>
+<p>flannel 给 master 节点配置的 Pod 网络为 <code>10.244.0.0/24</code> 段，给 <code>worker1</code> 节点配置的 Pod 网络为 <code>10.244.1.0/24</code> 段，如果有更多的节点，以此类推。</p>
+<p>当有容器运行之后，flannel 会在节点上配置虚拟接口 <code>cni0</code> ，比如在节点 <code>worker1</code> ，IP 地址默认为 <code>10.244.1.1</code> ，在 master 节点上 IP 为 <code>10.244.0.1</code> 。</p>
+<p>此 <code>cni0</code> 接口是一个网桥设备，会作为此节点上的 POD 的默认网关</p>
+<p>在 POD 启动时，flannel 会创建一对 veth 虚拟设备，一端连接到容器，一端连接到 <code>cni0</code></p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">ifconfig cni0</span></span><br><span class="line">cni0: flags=4163&lt;UP,BROADCAST,RUNNING,MULTICAST&gt;  mtu 1410</span><br><span class="line">        inet 10.244.0.1  netmask 255.255.255.0  broadcast 10.244.0.255</span><br><span class="line">        inet6 fe80::f054:6bff:fe0e:f9ef  prefixlen 64  scopeid 0x20&lt;link&gt;</span><br><span class="line">        ether f2:54:6b:0e:f9:ef  txqueuelen 1000  (Ethernet)</span><br><span class="line">        RX packets 3795780  bytes 469016599 (447.2 MiB)</span><br><span class="line">        RX errors 0  dropped 0  overruns 0  frame 0</span><br><span class="line">        TX packets 3832558  bytes 408850763 (389.9 MiB)</span><br><span class="line">        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0</span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<p>一旦节点启动并加入集群后，其他节点上的 flanneld 会添加路由规则，将到其他节点上的 POD 网段的流量路由到本节点的 flannel.1 接口，即进入二层隧道，然后封装 VXLAN 包，到达目标节点后(pod 网段和节点 ip 的映射关系，flannel 保存在 etcd 或者 k8s 中)，由目标节点上的 flannel.1 解封装，这就是 flannel 默认的 VXLAN 模式</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">ip route show</span></span><br><span class="line">default via 10.150.0.1 dev eth0 </span><br><span class="line">10.150.0.1 dev eth0 scope link </span><br><span class="line">10.244.0.0/24 dev cni0 proto kernel scope link src 10.244.0.1 </span><br><span class="line">10.244.1.0/24 via 10.244.1.0 dev flannel.1 onlink </span><br><span class="line">10.244.2.0/24 via 10.244.2.0 dev flannel.1 onlink </span><br><span class="line">169.254.0.0/16 dev eth0 scope link metric 1002 </span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<p>由于 VXLAN 额外的封包解包，导致其性能较差，所以 Flannel 就有了 <code>host-gw</code> 模式，即把宿主机当作网关，除了本地路由之外没有额外开销，性能和 calico 差不多，由于没有叠加来实现报文转发，这样会导致路由表庞大。因为一个节点对应一个网络，也就对应一条路由条目。</p>
+<p><code>host-gw</code> 虽然比 VXLAN 网络性能要强很多，但是种方式有个缺陷： <strong>要求各物理节点必须在同一个二层网络中</strong> 。物理节点必须在同一网段中。这样会使得一个网段中的主机量会非常多，万一发一个广播报文就会产生干扰。在私有云场景下，宿主机不在同一网段是很常见的状态，所以就不能使用 <code>host-gw</code> 了。</p>
+<p>VXLAN 还有另外一种功能，VXLAN 也支持类似 host-gw 的方案，如果两个节点在同一网段时使用 host-gw 通信，如果不在同一网段中，即当前 pod 所在节点与目标 pod 所在节点中间有路由器，就使用 VXLAN 这种方式，使用叠加网络。</p>
+<p>结合了 Host-gw 和 VXLAN，这就是 VXLAN 的 <code>Directrouting</code> 模式</p>
+<p>因此 Flannel 的 VXLAN 模式有两种：</p>
+<ul>
+<li>VXLAN： 原生的 VXLAN，即扩展的虚拟 LAN</li>
+<li>Directrouting：直接路由型</li>
+</ul>
+<p>配置 Directrouting 模式</p>
+<p>修改 <code>kube-flannel.yml</code> ，修改以下内容：</p>
+<figure class="highlight yaml"><figcaption><span>kube-flannel.yml</span></figcaption><table><tr><td class="code"><pre><span class="line"><span class="attr">net-conf.json:</span> <span class="string">|</span></span><br><span class="line"><span class="string">  &#123;</span></span><br><span class="line"><span class="string">    &quot;Network&quot;: &quot;10.244.0.0/16&quot;,</span></span><br><span class="line"><span class="string">    &quot;Backend&quot;: &#123;</span></span><br><span class="line"><span class="string">      &quot;Type&quot;: &quot;vxlan&quot;,</span></span><br><span class="line"><span class="string">      &quot;Directrouting&quot;: true</span></span><br><span class="line"><span class="string">    &#125;</span></span><br><span class="line"><span class="string">  &#125;</span></span><br><span class="line"><span class="string"></span></span><br></pre></td></tr></table></figure>
+
+<h1 id="抓包示例"><a href="#抓包示例" class="headerlink" title="抓包示例"></a>抓包示例</h1><p>在 Flannel 的 VXLAN 模式下，overlay 流量需要通过节点的 <code>8472/udp</code> 端口（隧道）进行跨节点通信，如果跨节点 POD 网络通信存在异常，可以在两个节点上对 <code>8472/udp</code> 抓包观察流量</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">tcpdump -i eth0 -nnn &#x27;udp port 8472 and host 10.150.0.19&#x27;</span><br></pre></td></tr></table></figure>
+
+<h1 id="参考链接"><a href="#参考链接" class="headerlink" title="参考链接"></a>参考链接</h1><p><a href="https://juejin.cn/post/6963106745468059684">详解Kubernetes网络原理</a></p>
+]]></content>
+      <categories>
+        <category>Kubernetes</category>
+      </categories>
+      <tags>
+        <tag>Kubernetes</tag>
+        <tag>tcpdump</tag>
+        <tag>Flannel</tag>
       </tags>
   </entry>
   <entry>
@@ -19102,83 +19102,6 @@ width: 20%;
       </tags>
   </entry>
   <entry>
-    <title>kibana 配置说明</title>
-    <url>/202307251443/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
-<li>Kibana 8.8</li>
-</ul>
-<h1 id="常用概念"><a href="#常用概念" class="headerlink" title="常用概念"></a>常用概念</h1><h2 id="Spaces"><a href="#Spaces" class="headerlink" title="Spaces"></a>Spaces</h2><p>在 Kibana 中，一个 space 相当于一个新的的 Kibana 实例，它分割了 Kibana 中的资源，使它和其他 space 隔离。 <sup id="fnref:3"><a href="#fn:3" rel="footnote"><span class="hint--top hint--error hint--medium hint--rounded hint--bounce" aria-label="[Securing access to Kibana](https://www.elastic.co/guide/en/kibana/current/tutorial-secure-access-to-kibana.html)
-">[3]</span></a></sup></p>
-<p>Kibana 默认的 Space 为 <code>Default</code></p>
-<h2 id="Roles"><a href="#Roles" class="headerlink" title="Roles"></a>Roles</h2><p><code>Roles</code> 是一个权限集，可以将 Roles 分配给 <em>users</em> 、 <em><code>system accounts</code></em> 。可以自定义 roles，或者使用系统内置的 roles。以下是一些常用的 <em>built-in roles</em></p>
-<ul>
-<li><code>kibana_admin</code> - 超级管理员组，绑定到这个组的用户对 Kibana 拥有完全权限，包括管理 Spaces</li>
-</ul>
-<h2 id="Users"><a href="#Users" class="headerlink" title="Users"></a>Users</h2><p><em>user</em> 可以绑定到一个或者多个 <em>roles</em> ，</p>
-<span id="more"></span>
-
-<h1 id="安装"><a href="#安装" class="headerlink" title="安装"></a>安装</h1><h2 id="yum-安装"><a href="#yum-安装" class="headerlink" title="yum 安装"></a>yum 安装</h2><p>添加 yum 源，和 Elasticsearch、Logstash 使用同一个源</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">rpm --import https://artifacts.elastic.co/GPG-KEY-elasticsearch</span></span><br><span class="line"><span class="meta prompt_"></span></span><br><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">cat</span> /etc/yum.repos.d/elk.repo</span></span><br><span class="line">[kibana-8.x]</span><br><span class="line">name=Kibana repository for 8.x packages</span><br><span class="line">baseurl=https://artifacts.elastic.co/packages/8.x/yum</span><br><span class="line">gpgcheck=1</span><br><span class="line">gpgkey=https://artifacts.elastic.co/GPG-KEY-elasticsearch</span><br><span class="line">enabled=1</span><br><span class="line">autorefresh=1</span><br><span class="line">type=rpm-md</span><br><span class="line"><span class="meta prompt_"></span></span><br><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">yum install kibana</span></span><br><span class="line"><span class="meta prompt_"></span></span><br><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">systemctl <span class="built_in">enable</span> --now kibana</span></span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<h1 id="配置"><a href="#配置" class="headerlink" title="配置"></a>配置</h1><p>Kibana 主要的启动时配置文件为 <code>/etc/kibana/kibana.yml</code> 。 <sup id="fnref:1"><a href="#fn:1" rel="footnote"><span class="hint--top hint--error hint--medium hint--rounded hint--bounce" aria-label="[kibana 配置选项列表](https://www.elastic.co/guide/en/kibana/current/settings.html)">[1]</span></a></sup></p>
-<p><em><strong>默认使用端口 5601</strong></em></p>
-<p>配置汇总说明</p>
-<table>
-<thead>
-<tr>
-<th>配置项</th>
-<th>说明</th>
-<th>示例</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>server.host</code></td>
-<td>监听的 IP，默认为 <code>localhost</code> ，要监听所有 IP，可以使用 <code>0.0.0.0</code></td>
-<td></td>
-</tr>
-<tr>
-<td><code>server.port</code></td>
-<td>Kibana 服务端口，默认 5601</td>
-<td></td>
-</tr>
-<tr>
-<td><code>server.name</code></td>
-<td>Kibana 实例的标识，默认为 <em>主机名</em></td>
-<td></td>
-</tr>
-<tr>
-<td><code>elasticsearch.hosts</code></td>
-<td>Elasticsearch 实例的访问地址，列表中的 Es 地址必须同属一个集群，默认为 <code>http://localhost:9200</code></td>
-<td></td>
-</tr>
-<tr>
-<td><code>elasticsearch.username</code> <br/> <code>elasticsearch.password</code></td>
-<td>Elasticsearch 用户密码</td>
-<td></td>
-</tr>
-</tbody></table>
-<p>Kibana 服务启动后，可以通过 endpoint <code>http://localhost:5601/status</code> 查看 Kibana 状态 <sup id="fnref:2"><a href="#fn:2" rel="footnote"><span class="hint--top hint--error hint--medium hint--rounded hint--bounce" aria-label="[Access Kibana](https://www.elastic.co/guide/en/kibana/current/access.html#status)">[2]</span></a></sup><br><img src="https://i.0920811.xyz/img_206.png"></p>
-<p>Endpoint <code>http://localhost:5601/api/status</code> 列出了 JSON 格式的 Kibana 状态数据。</p>
-<h1 id="常用操作"><a href="#常用操作" class="headerlink" title="常用操作"></a>常用操作</h1><h2 id="配置超级管理员账号登陆"><a href="#配置超级管理员账号登陆" class="headerlink" title="配置超级管理员账号登陆"></a>配置超级管理员账号登陆</h2><p>默认情况下，Kibana 没有预设管理员账号，在安装和启动 Kibana 后，可以通过 kibana 的身份验证和授权机制来设置管理员账号，Kibana 支持多种身份验证和授权机制，包括基于用户名密码的本地认证、Elasticsearch 的本地用户和角色、以及其他外部认证提供者</p>
-<h3 id="Elasticsearch-本地用户认证"><a href="#Elasticsearch-本地用户认证" class="headerlink" title="Elasticsearch 本地用户认证"></a>Elasticsearch 本地用户认证</h3><p>此种认证方式下，Kibana 使用 Elasticsearch 中的用户身份来验证和授权。默认情况下，Elasticsearch 中已经为 Kibana 内置了用户和组。可以直接使用 Elasticsearch 中内置的用户 <code>kibana_system</code> 来认证登陆 Kibana</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_"># </span><span class="language-bash">curl -u elastic:password1 -XGET <span class="string">&quot;http://localhost:9200/_security/user?pretty&quot;</span></span></span><br><span class="line">&#123;</span><br><span class="line">  &quot;elastic&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;elastic&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;superuser&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;kibana&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;kibana&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;kibana_system&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_deprecated_reason&quot; : &quot;Please use the [kibana_system] user instead.&quot;,</span><br><span class="line">      &quot;_deprecated&quot; : true,</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;kibana_system&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;kibana_system&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;kibana_system&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;logstash_system&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;logstash_system&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;logstash_system&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;beats_system&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;beats_system&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;beats_system&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;apm_system&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;apm_system&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;apm_system&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;remote_monitoring_user&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;remote_monitoring_user&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;remote_monitoring_collector&quot;,</span><br><span class="line">      &quot;remote_monitoring_agent&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
-
-<p>配置 Kibana 配置文件中的 <code>elasticsearch.username</code> 和 <code>elasticsearch.password</code> 后重启 Kibana，重新登陆，需要账号密码。输入 Elasticsearch 中已有的账号密码或者 Kibana 中创建的账号和密码即可认证登陆 Kibana</p>
-<h1 id="常见错误"><a href="#常见错误" class="headerlink" title="常见错误"></a>常见错误</h1><h2 id="License-is-not-available"><a href="#License-is-not-available" class="headerlink" title="License is not available"></a>License is not available</h2><p>Kibana 异常，查看服务日志</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_"># </span><span class="language-bash">systemctl status -l kibana</span></span><br><span class="line">**kibana[29149]: [2023-07-28T09:45:37.505+08:00][ERROR][plugins.security.authentication] License is not available, authentication is not possible.</span><br><span class="line">kibana[29149]: [2023-07-28T09:45:37.506+08:00][WARN ][plugins.licensing] License information could not be obtained from Elasticsearch due to ResponseError: security_exception</span><br><span class="line">kibana[29149]: Root causes:</span><br><span class="line">kibana[29149]: security_exception: missing authentication credentials for REST request [/_xpack] error</span><br><span class="line">kibana[29149]: [2023-07-28T09:45:58.352+08:00][WARN ][plugins.licensing] License information could not be obtained from Elasticsearch due to ResponseError: security_exception</span><br><span class="line">kibana[29149]: Root causes:</span><br><span class="line">kibana[29149]: security_exception: missing authentication credentials for REST request [/_xpack] error</span><br><span class="line">kibana[29149]: [2023-07-28T09:45:59.656+08:00][WARN ][plugins.licensing] License information could not be obtained from Elasticsearch due to ResponseError: security_exception</span><br><span class="line">kibana[29149]: Root causes:</span><br><span class="line">kibana[29149]: security_exception: missing authentication credentials for REST request [/_xpack] error**</span><br></pre></td></tr></table></figure>
-
-<p><em><strong>错误原因</strong></em> <a href="https://0920811.xyz/202307171638/#安全相关配置">Elasticsearch 启用了安全特性</a>，Kibana 中未配置登陆 Elasticsearch 时的认证信息。<a href="#Elasticsearch-%E6%9C%AC%E5%9C%B0%E7%94%A8%E6%88%B7%E8%AE%A4%E8%AF%81">参考配置 Kibana 通过 Elasticsearch 认证登陆</a></p>
-<h1 id="参考链接"><a href="#参考链接" class="headerlink" title="参考链接"></a>参考链接</h1><p><a href="https://www.elastic.co/guide/en/kibana/current/settings.html">kibana 官网</a></p>
-<h1 id="脚注"><a href="#脚注" class="headerlink" title="脚注"></a>脚注</h1><div id="footnotes"><hr><div id="footnotelist"><ol style="list-style: none; padding-left: 0; margin-left: 40px"><li id="fn:1"><span style="display: inline-block; vertical-align: top; padding-right: 10px; margin-left: -40px">1.</span><span style="display: inline-block; vertical-align: top; margin-left: 10px;"><a href="https://www.elastic.co/guide/en/kibana/current/settings.html">kibana 配置选项列表</a><a href="#fnref:1" rev="footnote"> ↩</a></span></li><li id="fn:2"><span style="display: inline-block; vertical-align: top; padding-right: 10px; margin-left: -40px">2.</span><span style="display: inline-block; vertical-align: top; margin-left: 10px;"><a href="https://www.elastic.co/guide/en/kibana/current/access.html#status">Access Kibana</a><a href="#fnref:2" rev="footnote"> ↩</a></span></li><li id="fn:3"><span style="display: inline-block; vertical-align: top; padding-right: 10px; margin-left: -40px">3.</span><span style="display: inline-block; vertical-align: top; margin-left: 10px;"><a href="https://www.elastic.co/guide/en/kibana/current/tutorial-secure-access-to-kibana.html">Securing access to Kibana</a><a href="#fnref:3" rev="footnote"> ↩</a></span></li></ol></div></div>]]></content>
-      <categories>
-        <category>Linux</category>
-        <category>ELK</category>
-      </categories>
-      <tags>
-        <tag>Linux</tag>
-      </tags>
-  </entry>
-  <entry>
     <title>kubernetes 安装配置</title>
     <url>/202209121102/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><p><a href="https://kubernetes.io/zh-cn/docs/setup/production-environment/">Kubernetes 官网文档</a></p>
@@ -19993,6 +19916,83 @@ width: 20%;
       </categories>
       <tags>
         <tag>Kubernetes</tag>
+      </tags>
+  </entry>
+  <entry>
+    <title>kibana 配置说明</title>
+    <url>/202307251443/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
+<li>Kibana 8.8</li>
+</ul>
+<h1 id="常用概念"><a href="#常用概念" class="headerlink" title="常用概念"></a>常用概念</h1><h2 id="Spaces"><a href="#Spaces" class="headerlink" title="Spaces"></a>Spaces</h2><p>在 Kibana 中，一个 space 相当于一个新的的 Kibana 实例，它分割了 Kibana 中的资源，使它和其他 space 隔离。 <sup id="fnref:3"><a href="#fn:3" rel="footnote"><span class="hint--top hint--error hint--medium hint--rounded hint--bounce" aria-label="[Securing access to Kibana](https://www.elastic.co/guide/en/kibana/current/tutorial-secure-access-to-kibana.html)
+">[3]</span></a></sup></p>
+<p>Kibana 默认的 Space 为 <code>Default</code></p>
+<h2 id="Roles"><a href="#Roles" class="headerlink" title="Roles"></a>Roles</h2><p><code>Roles</code> 是一个权限集，可以将 Roles 分配给 <em>users</em> 、 <em><code>system accounts</code></em> 。可以自定义 roles，或者使用系统内置的 roles。以下是一些常用的 <em>built-in roles</em></p>
+<ul>
+<li><code>kibana_admin</code> - 超级管理员组，绑定到这个组的用户对 Kibana 拥有完全权限，包括管理 Spaces</li>
+</ul>
+<h2 id="Users"><a href="#Users" class="headerlink" title="Users"></a>Users</h2><p><em>user</em> 可以绑定到一个或者多个 <em>roles</em> ，</p>
+<span id="more"></span>
+
+<h1 id="安装"><a href="#安装" class="headerlink" title="安装"></a>安装</h1><h2 id="yum-安装"><a href="#yum-安装" class="headerlink" title="yum 安装"></a>yum 安装</h2><p>添加 yum 源，和 Elasticsearch、Logstash 使用同一个源</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">rpm --import https://artifacts.elastic.co/GPG-KEY-elasticsearch</span></span><br><span class="line"><span class="meta prompt_"></span></span><br><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">cat</span> /etc/yum.repos.d/elk.repo</span></span><br><span class="line">[kibana-8.x]</span><br><span class="line">name=Kibana repository for 8.x packages</span><br><span class="line">baseurl=https://artifacts.elastic.co/packages/8.x/yum</span><br><span class="line">gpgcheck=1</span><br><span class="line">gpgkey=https://artifacts.elastic.co/GPG-KEY-elasticsearch</span><br><span class="line">enabled=1</span><br><span class="line">autorefresh=1</span><br><span class="line">type=rpm-md</span><br><span class="line"><span class="meta prompt_"></span></span><br><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">yum install kibana</span></span><br><span class="line"><span class="meta prompt_"></span></span><br><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">systemctl <span class="built_in">enable</span> --now kibana</span></span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<h1 id="配置"><a href="#配置" class="headerlink" title="配置"></a>配置</h1><p>Kibana 主要的启动时配置文件为 <code>/etc/kibana/kibana.yml</code> 。 <sup id="fnref:1"><a href="#fn:1" rel="footnote"><span class="hint--top hint--error hint--medium hint--rounded hint--bounce" aria-label="[kibana 配置选项列表](https://www.elastic.co/guide/en/kibana/current/settings.html)">[1]</span></a></sup></p>
+<p><em><strong>默认使用端口 5601</strong></em></p>
+<p>配置汇总说明</p>
+<table>
+<thead>
+<tr>
+<th>配置项</th>
+<th>说明</th>
+<th>示例</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>server.host</code></td>
+<td>监听的 IP，默认为 <code>localhost</code> ，要监听所有 IP，可以使用 <code>0.0.0.0</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>server.port</code></td>
+<td>Kibana 服务端口，默认 5601</td>
+<td></td>
+</tr>
+<tr>
+<td><code>server.name</code></td>
+<td>Kibana 实例的标识，默认为 <em>主机名</em></td>
+<td></td>
+</tr>
+<tr>
+<td><code>elasticsearch.hosts</code></td>
+<td>Elasticsearch 实例的访问地址，列表中的 Es 地址必须同属一个集群，默认为 <code>http://localhost:9200</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>elasticsearch.username</code> <br/> <code>elasticsearch.password</code></td>
+<td>Elasticsearch 用户密码</td>
+<td></td>
+</tr>
+</tbody></table>
+<p>Kibana 服务启动后，可以通过 endpoint <code>http://localhost:5601/status</code> 查看 Kibana 状态 <sup id="fnref:2"><a href="#fn:2" rel="footnote"><span class="hint--top hint--error hint--medium hint--rounded hint--bounce" aria-label="[Access Kibana](https://www.elastic.co/guide/en/kibana/current/access.html#status)">[2]</span></a></sup><br><img src="https://i.0920811.xyz/img_206.png"></p>
+<p>Endpoint <code>http://localhost:5601/api/status</code> 列出了 JSON 格式的 Kibana 状态数据。</p>
+<h1 id="常用操作"><a href="#常用操作" class="headerlink" title="常用操作"></a>常用操作</h1><h2 id="配置超级管理员账号登陆"><a href="#配置超级管理员账号登陆" class="headerlink" title="配置超级管理员账号登陆"></a>配置超级管理员账号登陆</h2><p>默认情况下，Kibana 没有预设管理员账号，在安装和启动 Kibana 后，可以通过 kibana 的身份验证和授权机制来设置管理员账号，Kibana 支持多种身份验证和授权机制，包括基于用户名密码的本地认证、Elasticsearch 的本地用户和角色、以及其他外部认证提供者</p>
+<h3 id="Elasticsearch-本地用户认证"><a href="#Elasticsearch-本地用户认证" class="headerlink" title="Elasticsearch 本地用户认证"></a>Elasticsearch 本地用户认证</h3><p>此种认证方式下，Kibana 使用 Elasticsearch 中的用户身份来验证和授权。默认情况下，Elasticsearch 中已经为 Kibana 内置了用户和组。可以直接使用 Elasticsearch 中内置的用户 <code>kibana_system</code> 来认证登陆 Kibana</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_"># </span><span class="language-bash">curl -u elastic:password1 -XGET <span class="string">&quot;http://localhost:9200/_security/user?pretty&quot;</span></span></span><br><span class="line">&#123;</span><br><span class="line">  &quot;elastic&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;elastic&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;superuser&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;kibana&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;kibana&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;kibana_system&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_deprecated_reason&quot; : &quot;Please use the [kibana_system] user instead.&quot;,</span><br><span class="line">      &quot;_deprecated&quot; : true,</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;kibana_system&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;kibana_system&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;kibana_system&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;logstash_system&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;logstash_system&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;logstash_system&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;beats_system&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;beats_system&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;beats_system&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;apm_system&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;apm_system&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;apm_system&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;,</span><br><span class="line">  &quot;remote_monitoring_user&quot; : &#123;</span><br><span class="line">    &quot;username&quot; : &quot;remote_monitoring_user&quot;,</span><br><span class="line">    &quot;roles&quot; : [</span><br><span class="line">      &quot;remote_monitoring_collector&quot;,</span><br><span class="line">      &quot;remote_monitoring_agent&quot;</span><br><span class="line">    ],</span><br><span class="line">    &quot;full_name&quot; : null,</span><br><span class="line">    &quot;email&quot; : null,</span><br><span class="line">    &quot;metadata&quot; : &#123;</span><br><span class="line">      &quot;_reserved&quot; : true</span><br><span class="line">    &#125;,</span><br><span class="line">    &quot;enabled&quot; : true</span><br><span class="line">  &#125;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+
+<p>配置 Kibana 配置文件中的 <code>elasticsearch.username</code> 和 <code>elasticsearch.password</code> 后重启 Kibana，重新登陆，需要账号密码。输入 Elasticsearch 中已有的账号密码或者 Kibana 中创建的账号和密码即可认证登陆 Kibana</p>
+<h1 id="常见错误"><a href="#常见错误" class="headerlink" title="常见错误"></a>常见错误</h1><h2 id="License-is-not-available"><a href="#License-is-not-available" class="headerlink" title="License is not available"></a>License is not available</h2><p>Kibana 异常，查看服务日志</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_"># </span><span class="language-bash">systemctl status -l kibana</span></span><br><span class="line">**kibana[29149]: [2023-07-28T09:45:37.505+08:00][ERROR][plugins.security.authentication] License is not available, authentication is not possible.</span><br><span class="line">kibana[29149]: [2023-07-28T09:45:37.506+08:00][WARN ][plugins.licensing] License information could not be obtained from Elasticsearch due to ResponseError: security_exception</span><br><span class="line">kibana[29149]: Root causes:</span><br><span class="line">kibana[29149]: security_exception: missing authentication credentials for REST request [/_xpack] error</span><br><span class="line">kibana[29149]: [2023-07-28T09:45:58.352+08:00][WARN ][plugins.licensing] License information could not be obtained from Elasticsearch due to ResponseError: security_exception</span><br><span class="line">kibana[29149]: Root causes:</span><br><span class="line">kibana[29149]: security_exception: missing authentication credentials for REST request [/_xpack] error</span><br><span class="line">kibana[29149]: [2023-07-28T09:45:59.656+08:00][WARN ][plugins.licensing] License information could not be obtained from Elasticsearch due to ResponseError: security_exception</span><br><span class="line">kibana[29149]: Root causes:</span><br><span class="line">kibana[29149]: security_exception: missing authentication credentials for REST request [/_xpack] error**</span><br></pre></td></tr></table></figure>
+
+<p><em><strong>错误原因</strong></em> <a href="https://0920811.xyz/202307171638/#安全相关配置">Elasticsearch 启用了安全特性</a>，Kibana 中未配置登陆 Elasticsearch 时的认证信息。<a href="#Elasticsearch-%E6%9C%AC%E5%9C%B0%E7%94%A8%E6%88%B7%E8%AE%A4%E8%AF%81">参考配置 Kibana 通过 Elasticsearch 认证登陆</a></p>
+<h1 id="参考链接"><a href="#参考链接" class="headerlink" title="参考链接"></a>参考链接</h1><p><a href="https://www.elastic.co/guide/en/kibana/current/settings.html">kibana 官网</a></p>
+<h1 id="脚注"><a href="#脚注" class="headerlink" title="脚注"></a>脚注</h1><div id="footnotes"><hr><div id="footnotelist"><ol style="list-style: none; padding-left: 0; margin-left: 40px"><li id="fn:1"><span style="display: inline-block; vertical-align: top; padding-right: 10px; margin-left: -40px">1.</span><span style="display: inline-block; vertical-align: top; margin-left: 10px;"><a href="https://www.elastic.co/guide/en/kibana/current/settings.html">kibana 配置选项列表</a><a href="#fnref:1" rev="footnote"> ↩</a></span></li><li id="fn:2"><span style="display: inline-block; vertical-align: top; padding-right: 10px; margin-left: -40px">2.</span><span style="display: inline-block; vertical-align: top; margin-left: 10px;"><a href="https://www.elastic.co/guide/en/kibana/current/access.html#status">Access Kibana</a><a href="#fnref:2" rev="footnote"> ↩</a></span></li><li id="fn:3"><span style="display: inline-block; vertical-align: top; padding-right: 10px; margin-left: -40px">3.</span><span style="display: inline-block; vertical-align: top; margin-left: 10px;"><a href="https://www.elastic.co/guide/en/kibana/current/tutorial-secure-access-to-kibana.html">Securing access to Kibana</a><a href="#fnref:3" rev="footnote"> ↩</a></span></li></ol></div></div>]]></content>
+      <categories>
+        <category>Linux</category>
+        <category>ELK</category>
+      </categories>
+      <tags>
+        <tag>Linux</tag>
       </tags>
   </entry>
   <entry>
@@ -24771,6 +24771,213 @@ width: 20%;
       <categories>
         <category>Linux</category>
         <category>性能分析</category>
+      </categories>
+      <tags>
+        <tag>Linux</tag>
+      </tags>
+  </entry>
+  <entry>
+    <title>Linux bash 常用操作</title>
+    <url>/20240816112002/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="bash-快捷键"><a href="#bash-快捷键" class="headerlink" title="bash 快捷键"></a>bash 快捷键</h1><p><code>bash</code> 常用的快捷键总结</p>
+<h2 id="删除类快捷键"><a href="#删除类快捷键" class="headerlink" title="删除类快捷键"></a>删除类快捷键</h2><table>
+<thead>
+<tr>
+<th>快捷键</th>
+<th>功能</th>
+<th>示例</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>Ctrl + D</code></td>
+<td>删除光标右侧的一个字符，等于 <code>Delete</code> 键</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Ctrl + H</code></td>
+<td>删除光标左侧的一个字符，等于 <code>Backspace</code> 键</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Ctrl + K</code></td>
+<td>删除从光标位置到行尾的所有字符。</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Ctrl + U</code></td>
+<td>删除从光标位置到行首的所有字符。</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Ctrl + W</code></td>
+<td>删除光标左侧的一个单词（以空格为分隔）。</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Alt + D</code></td>
+<td>删除光标右侧的一个单词。（空格，下划线，点分割）</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Ctrl + C</code></td>
+<td>删除整行</td>
+<td></td>
+</tr>
+</tbody></table>
+<h2 id="定位类快捷键"><a href="#定位类快捷键" class="headerlink" title="定位类快捷键"></a>定位类快捷键</h2><table>
+<thead>
+<tr>
+<th>快捷键</th>
+<th>功能</th>
+<th>示例</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>Ctrl + F</code></td>
+<td>向前挪动一个字符 ，等于 右箭头 <code>-&gt;</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>Ctrl + B</code></td>
+<td>向后挪动一个字符  ，等于 左箭头 <code>&lt;-</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>Alt + F</code></td>
+<td>向前挪动一个 word</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Alt + B</code></td>
+<td>向后挪动一个 word              。</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Ctrl + A</code></td>
+<td>跳到行首。</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Ctrl + E</code></td>
+<td>跳到行尾。</td>
+<td></td>
+</tr>
+</tbody></table>
+<h2 id="Recall-类快捷键"><a href="#Recall-类快捷键" class="headerlink" title="Recall 类快捷键"></a>Recall 类快捷键</h2><p><code>bash</code> 中执行过的命令都保存在了历史记录中，可以通过 <code>history</code> 命令查看。为了快速重新执行或者修改之前的命令并执行， <code>bash</code> 提供了以下快捷键</p>
+<table>
+<thead>
+<tr>
+<th>快捷键</th>
+<th>功能</th>
+<th>示例</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>Ctrl + R</code></td>
+<td>搜索 <code>history</code> 中 <strong>最后一个</strong> 匹配的命令</td>
+<td></td>
+</tr>
+<tr>
+<td><code>Alt + P</code></td>
+<td>搜索 <code>history</code> 中 <strong>最常使用</strong> 的命令</td>
+<td></td>
+</tr>
+<tr>
+<td><code>!100</code></td>
+<td>重新执行 <code>history</code> 中的第 100 号的命令，无确认，会立即执行</td>
+<td></td>
+</tr>
+<tr>
+<td><code>!!</code></td>
+<td>重新执行 <code>history</code> 中的 <strong>最后一个</strong> 命令，无确认，会立即执行</td>
+<td></td>
+</tr>
+</tbody></table>
+<h1 id="bash-环境变量"><a href="#bash-环境变量" class="headerlink" title="bash 环境变量"></a>bash 环境变量</h1><p><code>shell</code> 中的环境变量大体可以分为以下几种：</p>
+<ul>
+<li><p><code>Local Variables</code> : 当前 Shell 中的 <strong>所有的本地变量（ <code>Local Variables</code> ）</strong> ，要查看所有的 本地变量（ <code>Local Variables</code> ），可以使用以下命令：</p>
+<ul>
+<li><code>set</code></li>
+<li><code>declare</code></li>
+</ul>
+  <figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">set</span> | more</span></span><br><span class="line">BASH=/bin/bash</span><br><span class="line">BASHOPTS=checkwinsize:cmdhist:complete_fullquote:expand_aliases:extglob:extquote:force_fignore:globasciiranges:histappend:interactive_comments:progcomp:promptvars:sour</span><br><span class="line">cepath</span><br><span class="line">BASH_ALIASES=()</span><br><span class="line">BASH_ARGC=([0]=&quot;0&quot;)</span><br><span class="line">BASH_ARGV=()</span><br><span class="line">...</span><br></pre></td></tr></table></figure>
+</li>
+<li><p><code>Environment Variables</code> ： 本地变量（ <code>Local Variables</code> ）的一部分子集（ <code>subset</code> ）被稱為 <strong>环境变量（ <code>Environment Variables</code> ）</strong> ， <strong>环境变量（ <code>Environment Variables</code> ）</strong> 会被导入到任何从当前 Shell 启动的新的 Shell，要查看 <strong>环境变量（ <code>Environment Variables</code> ）</strong> ，使用以下命令</p>
+<ul>
+<li><code>env</code></li>
+<li><code>printenv</code></li>
+</ul>
+  <figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">env</span></span></span><br><span class="line">SHELL=/bin/bash</span><br><span class="line">SESSION_MANAGER=local/U-3TSDMAL9IVFAQ:@/tmp/.ICE-unix/3396,unix/U-3TSDMAL9IVFAQ:/tmp/.ICE-unix/3396</span><br><span class="line">QT_ACCESSIBILITY=1</span><br><span class="line">COLORTERM=truecolor</span><br><span class="line">XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg</span><br><span class="line">SSH_AGENT_LAUNCHER=gnome-keyring</span><br><span class="line">XDG_MENU_PREFIX=gnome-</span><br><span class="line">GNOME_DESKTOP_SESSION_ID=this-is-deprecated</span><br><span class="line">GTK_IM_MODULE=fcitx</span><br><span class="line">LANGUAGE=en</span><br><span class="line">LC_ADDRESS=en_US.UTF-8</span><br><span class="line">GNOME_SHELL_SESSION_MODE=ubuntu</span><br><span class="line">LC_NAME=en_US.UTF-8</span><br><span class="line">SSH_AUTH_SOCK=/run/user/408001114/keyring/ssh</span><br><span class="line">XMODIFIERS=@im=fcitx</span><br><span class="line">DESKTOP_SESSION=ubuntu</span><br><span class="line">LC_MONETARY=en_US.UTF-8</span><br><span class="line">GTK_MODULES=gail:atk-bridge</span><br><span class="line">DBUS_STARTER_BUS_TYPE=session</span><br><span class="line">...</span><br></pre></td></tr></table></figure>
+
+<p>  查看单个变量</p>
+  <figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">echo</span> <span class="variable">$PATH</span></span> </span><br><span class="line">/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/snap/bin</span><br><span class="line"></span><br></pre></td></tr></table></figure></li>
+</ul>
+<p><strong><code>bash</code> 常用环境变量</strong> ：</p>
+<table>
+<thead>
+<tr>
+<th>环境变量</th>
+<th>功能</th>
+<th>示例</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>PATH</code></td>
+<td>可执行文件查找路径变量。<br/> <strong>查找顺序从左向右，找到即停止</strong></td>
+<td><code>$ echo $PATH</code> <br/> <code>/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/snap/bin</code></td>
+</tr>
+<tr>
+<td><code>PS1</code> <br/> <code>PS[234]</code></td>
+<td><code>PS1</code> 环境变量定义了 <code>bash</code> 中的命令后提示符包含的内容<br/>定义中支持的元字符可以查看 <code>man bash</code> 手册</td>
+<td><code>PS1=&quot;[\u@\h \W]\\$</code></td>
+</tr>
+</tbody></table>
+<h2 id="bash-命令查找优先级"><a href="#bash-命令查找优先级" class="headerlink" title="bash 命令查找优先级"></a>bash 命令查找优先级</h2><p><code>bash</code> 中命令执行优先顺序如下：</p>
+<ul>
+<li><strong>Aliases</strong> ： 由 <code>alias</code> 命令配置的命令别名。</li>
+<li><strong>Shell 预留的关键字</strong> ： 主要是 Shell 编程中会用到的关键字，如 <code>do</code> 、 <code>while</code> 、 <code>case</code> 、 <code>else</code> 等。</li>
+<li><strong>Built-in  Command</strong> ： shell 内嵌的命令，如 <code>cd</code> 、 <code>echo</code> 等</li>
+<li><strong>Filesystem Command</strong> ： 环境变量 <code>PATH</code> 中的命令。</li>
+</ul>
+<p>要查找命令所在位置，可以使用 <code>type</code> 和 <code>which</code> 命令</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">type</span> bash</span></span><br><span class="line">bash is /usr/bin/bash</span><br><span class="line"><span class="meta prompt_"></span></span><br><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">which</span> bash</span></span><br><span class="line">/usr/bin/bash</span><br><span class="line"><span class="meta prompt_"></span></span><br><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">type</span> -a <span class="built_in">ls</span></span></span><br><span class="line">ls is aliased to `ls --color=auto&#x27;</span><br><span class="line">ls is /usr/bin/ls</span><br><span class="line">ls is /bin/ls</span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<blockquote>
+<p>如果要查找命令所在的所有位置，可以使用 <code>type -a ls</code> ，如上所示，这会显示 <code>ls</code> 命令所在的所有位置</p>
+</blockquote>
+<h2 id="bash-环境变量配置优先级"><a href="#bash-环境变量配置优先级" class="headerlink" title="bash 环境变量配置优先级"></a>bash 环境变量配置优先级</h2><p>Linux 系统中的多个配置文件中可以配置环境变量，其中有些会针对所有的用户和 <code>shell</code> 生效，有些只会针对特定的用户生效。</p>
+<p>以下表格中列出了常用的环境变量的配置文件：</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>/etc/profile</code></td>
+<td><strong>此配置中的环境变量对所有用户生效，在用户登陆时为其配置环境变量</strong> ，它一般会加载（包含） <code>/etc/profile.d</code> 中的配置</td>
+</tr>
+<tr>
+<td><code>/etc/bashrc</code></td>
+<td><strong>此配置中的环境变量针对所有的 shell 生效，每次打开一个 <code>bash</code> 时会执行</strong> ，一般会设置包括 <strong>登陆提示</strong> 、 <strong><code>alias</code></strong> 等</td>
+</tr>
+<tr>
+<td><code>~/.bash_profile</code></td>
+<td><strong>此配置中的环境变量对 <code>当前登陆</code> 用户生效，仅在用户登陆时为其配置环境变量</strong> ，一般会加载 <code>~/.bashrc</code> 文件</td>
+</tr>
+<tr>
+<td><code>~/.bashrc</code></td>
+<td><strong>此配置中的环境变量针对 <code>当前登陆</code> 的用户 <code>bash</code> 生效，并在用户打开每个新的 <code>bash</code> 时执行</strong></td>
+</tr>
+<tr>
+<td><code>~/.bash_logout</code></td>
+<td><strong>此配置中的环境变量对 <code>当前登陆</code> 用户生效，仅在 <code>当前登陆用户登出（logout）</code> 时执行</strong></td>
+</tr>
+</tbody></table>
+]]></content>
+      <categories>
+        <category>Linux</category>
       </categories>
       <tags>
         <tag>Linux</tag>
@@ -29969,40 +30176,6 @@ width: 20%;
       </tags>
   </entry>
   <entry>
-    <title>Prometheus 和 Grafana 使用示例</title>
-    <url>/202306061334/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
-<li>Prometheus 2.44.0</li>
-<li>Grafana 9.5.2</li>
-<li>Kubernetes 1.24</li>
-</ul>
-<h1 id="Kubernetes"><a href="#Kubernetes" class="headerlink" title="Kubernetes"></a>Kubernetes</h1><h2 id="CPU"><a href="#CPU" class="headerlink" title="CPU"></a>CPU</h2><h3 id="Grafana-中获取所有-node-的-CPU-使用率"><a href="#Grafana-中获取所有-node-的-CPU-使用率" class="headerlink" title="Grafana 中获取所有 node 的 CPU 使用率"></a>Grafana 中获取所有 node 的 CPU 使用率</h3><p>以下示例中， <code>$node</code> 为在 Grafana 的 Dashboard 中配置的 Variables，其值为 Kubernetes 的节点主机名。 <code>$interval</code> 为在 Grafana 的 Dashboard 中配置的 Variables，其值表示 Prometheus 的查询时间范围变量。</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">100 - avg(rate(node_cpu_seconds_total&#123;mode=&quot;idle&quot;,kubernetes_io_hostname=~&quot;$node&quot;&#125;[$interval])) * 100</span><br></pre></td></tr></table></figure>
-
-<h2 id="Memory"><a href="#Memory" class="headerlink" title="Memory"></a>Memory</h2><h3 id="Grafana-中获取所有-node-的-Memory-使用率"><a href="#Grafana-中获取所有-node-的-Memory-使用率" class="headerlink" title="Grafana 中获取所有 node 的 Memory 使用率"></a>Grafana 中获取所有 node 的 Memory 使用率</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">100 - (sum(node_memory_MemFree_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;) + sum(node_memory_Cached_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;) + sum(node_memory_Buffers_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;)) / sum(node_memory_MemTotal_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;) * 100</span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<h2 id="Disk"><a href="#Disk" class="headerlink" title="Disk"></a>Disk</h2><h3 id="Grafana-中获取所有-node-的-Disk-使用率"><a href="#Grafana-中获取所有-node-的-Disk-使用率" class="headerlink" title="Grafana 中获取所有 node 的 Disk 使用率"></a>Grafana 中获取所有 node 的 Disk 使用率</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">100 - (sum(node_filesystem_avail_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;) / sum(node_filesystem_size_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;)) * 100</span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<h2 id="Network"><a href="#Network" class="headerlink" title="Network"></a>Network</h2><p>统计节点 <strong>物理网卡</strong> 的流入流出流量</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">irate(node_network_receive_bytes_total&#123;device!~&quot;cni0|docker.*|flannel.*|veth.*|virbr.*|lo&quot;,kubernetes_io_hostname=~&quot;$node&quot;&#125;[$prometheusTimeInterval])</span><br><span class="line"></span><br><span class="line">irate(node_network_transmit_bytes_total&#123;device!~&quot;cni0|docker.*|flannel.*|veth.*|virbr.*|lo&quot;,kubernetes_io_hostname=~&quot;$node&quot;&#125;[$prometheusTimeInterval])</span><br></pre></td></tr></table></figure>
-
-<h2 id="Pod"><a href="#Pod" class="headerlink" title="Pod"></a>Pod</h2><h3 id="计算集群中可以使用的-Pod-的数量"><a href="#计算集群中可以使用的-Pod-的数量" class="headerlink" title="计算集群中可以使用的 Pod 的数量"></a>计算集群中可以使用的 Pod 的数量</h3><p><a href="https://0920811.xyz/202306061427/#Kubernetes-相关指标">相关指标参考说明</a></p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">100 - sum(kubelet_running_pods&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;) / sum(kube_node_status_capacity&#123;resource=&quot;pods&quot;,node=~&quot;$node&quot;&#125;) * 100</span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<h3 id="按照-namespace-及-Pod-统计-Pod-CPU-使用率"><a href="#按照-namespace-及-Pod-统计-Pod-CPU-使用率" class="headerlink" title="按照 namespace 及 Pod 统计 Pod CPU 使用率"></a>按照 namespace 及 Pod 统计 Pod CPU 使用率</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sum(rate(container_cpu_usage_seconds_total[1m])) by (namespace, pod)</span><br></pre></td></tr></table></figure>
-
-<p><img src="https://i.0920811.xyz/img_174.png"></p>
-<h3 id="统计-Pod-使用的内存"><a href="#统计-Pod-使用的内存" class="headerlink" title="统计 Pod 使用的内存"></a>统计 Pod 使用的内存</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">container_memory_usage_bytes</span><br></pre></td></tr></table></figure>
-
-<h3 id="统计-Pods-的流量"><a href="#统计-Pods-的流量" class="headerlink" title="统计 Pods 的流量"></a>统计 Pods 的流量</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">irate(container_network_receive_bytes_total&#123;namespace=~&quot;$k8sNamespace&quot;,interface=&quot;eth0&quot;,kubernetes_io_hostname=~&quot;$node&quot;&#125;[$prometheusTimeInterval])</span><br></pre></td></tr></table></figure>
-
-<h3 id="统计-Pods-的重启次数"><a href="#统计-Pods-的重启次数" class="headerlink" title="统计 Pods 的重启次数"></a>统计 Pods 的重启次数</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sum(kube_pod_container_status_restarts_total&#123;namespace=~&quot;$k8sNamespace&quot;&#125;) by (namespace,container)</span><br></pre></td></tr></table></figure>
-]]></content>
-      <categories>
-        <category>Tools</category>
-      </categories>
-  </entry>
-  <entry>
     <title>Prometheus 安装配置</title>
     <url>/202211221610/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
@@ -30785,6 +30958,40 @@ width: 20%;
       </tags>
   </entry>
   <entry>
+    <title>Prometheus 和 Grafana 使用示例</title>
+    <url>/202306061334/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
+<li>Prometheus 2.44.0</li>
+<li>Grafana 9.5.2</li>
+<li>Kubernetes 1.24</li>
+</ul>
+<h1 id="Kubernetes"><a href="#Kubernetes" class="headerlink" title="Kubernetes"></a>Kubernetes</h1><h2 id="CPU"><a href="#CPU" class="headerlink" title="CPU"></a>CPU</h2><h3 id="Grafana-中获取所有-node-的-CPU-使用率"><a href="#Grafana-中获取所有-node-的-CPU-使用率" class="headerlink" title="Grafana 中获取所有 node 的 CPU 使用率"></a>Grafana 中获取所有 node 的 CPU 使用率</h3><p>以下示例中， <code>$node</code> 为在 Grafana 的 Dashboard 中配置的 Variables，其值为 Kubernetes 的节点主机名。 <code>$interval</code> 为在 Grafana 的 Dashboard 中配置的 Variables，其值表示 Prometheus 的查询时间范围变量。</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">100 - avg(rate(node_cpu_seconds_total&#123;mode=&quot;idle&quot;,kubernetes_io_hostname=~&quot;$node&quot;&#125;[$interval])) * 100</span><br></pre></td></tr></table></figure>
+
+<h2 id="Memory"><a href="#Memory" class="headerlink" title="Memory"></a>Memory</h2><h3 id="Grafana-中获取所有-node-的-Memory-使用率"><a href="#Grafana-中获取所有-node-的-Memory-使用率" class="headerlink" title="Grafana 中获取所有 node 的 Memory 使用率"></a>Grafana 中获取所有 node 的 Memory 使用率</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">100 - (sum(node_memory_MemFree_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;) + sum(node_memory_Cached_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;) + sum(node_memory_Buffers_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;)) / sum(node_memory_MemTotal_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;) * 100</span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<h2 id="Disk"><a href="#Disk" class="headerlink" title="Disk"></a>Disk</h2><h3 id="Grafana-中获取所有-node-的-Disk-使用率"><a href="#Grafana-中获取所有-node-的-Disk-使用率" class="headerlink" title="Grafana 中获取所有 node 的 Disk 使用率"></a>Grafana 中获取所有 node 的 Disk 使用率</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">100 - (sum(node_filesystem_avail_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;) / sum(node_filesystem_size_bytes&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;)) * 100</span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<h2 id="Network"><a href="#Network" class="headerlink" title="Network"></a>Network</h2><p>统计节点 <strong>物理网卡</strong> 的流入流出流量</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">irate(node_network_receive_bytes_total&#123;device!~&quot;cni0|docker.*|flannel.*|veth.*|virbr.*|lo&quot;,kubernetes_io_hostname=~&quot;$node&quot;&#125;[$prometheusTimeInterval])</span><br><span class="line"></span><br><span class="line">irate(node_network_transmit_bytes_total&#123;device!~&quot;cni0|docker.*|flannel.*|veth.*|virbr.*|lo&quot;,kubernetes_io_hostname=~&quot;$node&quot;&#125;[$prometheusTimeInterval])</span><br></pre></td></tr></table></figure>
+
+<h2 id="Pod"><a href="#Pod" class="headerlink" title="Pod"></a>Pod</h2><h3 id="计算集群中可以使用的-Pod-的数量"><a href="#计算集群中可以使用的-Pod-的数量" class="headerlink" title="计算集群中可以使用的 Pod 的数量"></a>计算集群中可以使用的 Pod 的数量</h3><p><a href="https://0920811.xyz/202306061427/#Kubernetes-相关指标">相关指标参考说明</a></p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">100 - sum(kubelet_running_pods&#123;kubernetes_io_hostname=~&quot;$node&quot;&#125;) / sum(kube_node_status_capacity&#123;resource=&quot;pods&quot;,node=~&quot;$node&quot;&#125;) * 100</span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<h3 id="按照-namespace-及-Pod-统计-Pod-CPU-使用率"><a href="#按照-namespace-及-Pod-统计-Pod-CPU-使用率" class="headerlink" title="按照 namespace 及 Pod 统计 Pod CPU 使用率"></a>按照 namespace 及 Pod 统计 Pod CPU 使用率</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sum(rate(container_cpu_usage_seconds_total[1m])) by (namespace, pod)</span><br></pre></td></tr></table></figure>
+
+<p><img src="https://i.0920811.xyz/img_174.png"></p>
+<h3 id="统计-Pod-使用的内存"><a href="#统计-Pod-使用的内存" class="headerlink" title="统计 Pod 使用的内存"></a>统计 Pod 使用的内存</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">container_memory_usage_bytes</span><br></pre></td></tr></table></figure>
+
+<h3 id="统计-Pods-的流量"><a href="#统计-Pods-的流量" class="headerlink" title="统计 Pods 的流量"></a>统计 Pods 的流量</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">irate(container_network_receive_bytes_total&#123;namespace=~&quot;$k8sNamespace&quot;,interface=&quot;eth0&quot;,kubernetes_io_hostname=~&quot;$node&quot;&#125;[$prometheusTimeInterval])</span><br></pre></td></tr></table></figure>
+
+<h3 id="统计-Pods-的重启次数"><a href="#统计-Pods-的重启次数" class="headerlink" title="统计 Pods 的重启次数"></a>统计 Pods 的重启次数</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sum(kube_pod_container_status_restarts_total&#123;namespace=~&quot;$k8sNamespace&quot;&#125;) by (namespace,container)</span><br></pre></td></tr></table></figure>
+]]></content>
+      <categories>
+        <category>Tools</category>
+      </categories>
+  </entry>
+  <entry>
     <title>Prometheus Node exporter 使用</title>
     <url>/202306071109/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h2 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h2><ul>
@@ -31294,40 +31501,6 @@ width: 20%;
       </tags>
   </entry>
   <entry>
-    <title>Pycharm 常用配置</title>
-    <url>/202208041319/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
-<li>PyCharm 2022.1 (Professional Edition)</li>
-</ul>
-<h1 id="常见配置"><a href="#常见配置" class="headerlink" title="常见配置"></a>常见配置</h1><h2 id="快速插入时间"><a href="#快速插入时间" class="headerlink" title="快速插入时间"></a>快速插入时间</h2><p>通过配置 <code>Live Template</code> 实现快速插入时间  </p>
-<ol>
-<li><p>打开 File &gt; Setting &gt; Editor: Live Templates</p>
-</li>
-<li><p>选中常用的语言，比如 <code>Python</code> ，点击右上角的 <code>+</code> ，添加 <code>Live Template</code><br> <code>Abbreviation</code> 输入快捷输入的名称，比如 <code>currentTime</code><br> <code>Description</code> 输入描述信息<br> <code>Template Text</code> 输入 <code>$time$</code><br> <img src="https://i.0920811.xyz/img_32.png"></p>
-</li>
-<li><p>点击 <code>Edit Variables</code> 配置命令及格式<br> <img src="https://i.0920811.xyz/img_33.png"></p>
-</li>
-<li><p><code>Define</code> 选择 <code>Everywhere</code> ， <code>Apply</code> 让配置生效</p>
-</li>
-<li><p>编辑时输入 <code>currentTime</code> ,可以直接插入当前时间<br> <img src="https://i.0920811.xyz/img_34.png"></p>
-</li>
-</ol>
-<h2 id="配置-git-仓库"><a href="#配置-git-仓库" class="headerlink" title="配置 git 仓库"></a>配置 git 仓库</h2><ol>
-<li><p>打开 <code>File</code> -&gt; <code>Settings</code> -&gt; <code>Version Control</code> -&gt; <code>Git</code> ，在 <code>Path to Git executable</code> 处选择 git 的安装位置。配置完成之后，点击 <code>【Test】</code> 按钮，如果成功，则会显示 Git 版本信息<br><img src="https://i.0920811.xyz/img_114.png"></p>
-</li>
-<li><p>点击 <code>VCS</code> -&gt; <code>Get from Version Control</code> ，输入 Git 仓库的地址和本地目录。<br><img src="https://i.0920811.xyz/img_115.png"></p>
-</li>
-</ol>
-]]></content>
-      <categories>
-        <category>Tools</category>
-        <category>PyCharm</category>
-      </categories>
-      <tags>
-        <tag>PyCharm</tag>
-      </tags>
-  </entry>
-  <entry>
     <title>python 操作日期及时间</title>
     <url>/202301231137/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
@@ -31360,6 +31533,40 @@ width: 20%;
       </categories>
       <tags>
         <tag>Python</tag>
+      </tags>
+  </entry>
+  <entry>
+    <title>Pycharm 常用配置</title>
+    <url>/202208041319/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
+<li>PyCharm 2022.1 (Professional Edition)</li>
+</ul>
+<h1 id="常见配置"><a href="#常见配置" class="headerlink" title="常见配置"></a>常见配置</h1><h2 id="快速插入时间"><a href="#快速插入时间" class="headerlink" title="快速插入时间"></a>快速插入时间</h2><p>通过配置 <code>Live Template</code> 实现快速插入时间  </p>
+<ol>
+<li><p>打开 File &gt; Setting &gt; Editor: Live Templates</p>
+</li>
+<li><p>选中常用的语言，比如 <code>Python</code> ，点击右上角的 <code>+</code> ，添加 <code>Live Template</code><br> <code>Abbreviation</code> 输入快捷输入的名称，比如 <code>currentTime</code><br> <code>Description</code> 输入描述信息<br> <code>Template Text</code> 输入 <code>$time$</code><br> <img src="https://i.0920811.xyz/img_32.png"></p>
+</li>
+<li><p>点击 <code>Edit Variables</code> 配置命令及格式<br> <img src="https://i.0920811.xyz/img_33.png"></p>
+</li>
+<li><p><code>Define</code> 选择 <code>Everywhere</code> ， <code>Apply</code> 让配置生效</p>
+</li>
+<li><p>编辑时输入 <code>currentTime</code> ,可以直接插入当前时间<br> <img src="https://i.0920811.xyz/img_34.png"></p>
+</li>
+</ol>
+<h2 id="配置-git-仓库"><a href="#配置-git-仓库" class="headerlink" title="配置 git 仓库"></a>配置 git 仓库</h2><ol>
+<li><p>打开 <code>File</code> -&gt; <code>Settings</code> -&gt; <code>Version Control</code> -&gt; <code>Git</code> ，在 <code>Path to Git executable</code> 处选择 git 的安装位置。配置完成之后，点击 <code>【Test】</code> 按钮，如果成功，则会显示 Git 版本信息<br><img src="https://i.0920811.xyz/img_114.png"></p>
+</li>
+<li><p>点击 <code>VCS</code> -&gt; <code>Get from Version Control</code> ，输入 Git 仓库的地址和本地目录。<br><img src="https://i.0920811.xyz/img_115.png"></p>
+</li>
+</ol>
+]]></content>
+      <categories>
+        <category>Tools</category>
+        <category>PyCharm</category>
+      </categories>
+      <tags>
+        <tag>PyCharm</tag>
       </tags>
   </entry>
   <entry>
@@ -31794,31 +32001,6 @@ width: 20%;
       </tags>
   </entry>
   <entry>
-    <title>python requirements 的创建及使用</title>
-    <url>/202208161710/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h2 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h2><ul>
-<li>Python 3.10</li>
-</ul>
-<p><code>python</code> 项目中最好包含一个 <code>requirements.txt</code> 文件，用于记录所有依赖包及其精确的版本号。以便新环境部署。</p>
-<span id="more"></span>
-
-<h2 id="requirements-生成和使用"><a href="#requirements-生成和使用" class="headerlink" title="requirements 生成和使用"></a>requirements 生成和使用</h2><p>在项目中安装新的包之后，可以运行以下命令更新 <code>requirements</code> 文件</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">pip freeze &gt; requirements.txt</span><br></pre></td></tr></table></figure>
-
-<p><code>requirements.txt</code> 文件内容示例：</p>
-<figure class="highlight shell"><figcaption><span>requirements.txt</span></figcaption><table><tr><td class="code"><pre><span class="line">asgiref==3.5.2</span><br><span class="line">Django==4.0</span><br><span class="line">django-mdeditor==0.1.20</span><br><span class="line">Markdown==3.3.7</span><br><span class="line">Pillow==9.2.0</span><br><span class="line">Pygments==2.12.0</span><br><span class="line">PyMySQL==1.0.2</span><br><span class="line">sqlparse==0.4.2</span><br><span class="line">uWSGI==2.0.20</span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<p>生成的文件中会包含项目需要的所有包以及精确的版本号信息，新环境部署时，可使用以下命令安装依赖包</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">pip install -r requirements.txt</span><br></pre></td></tr></table></figure>
-]]></content>
-      <categories>
-        <category>Python</category>
-      </categories>
-      <tags>
-        <tag>Python</tag>
-      </tags>
-  </entry>
-  <entry>
     <title>Python selenium 使用说明</title>
     <url>/202309130955/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
@@ -31999,6 +32181,31 @@ width: 20%;
       </tags>
   </entry>
   <entry>
+    <title>python requirements 的创建及使用</title>
+    <url>/202208161710/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h2 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h2><ul>
+<li>Python 3.10</li>
+</ul>
+<p><code>python</code> 项目中最好包含一个 <code>requirements.txt</code> 文件，用于记录所有依赖包及其精确的版本号。以便新环境部署。</p>
+<span id="more"></span>
+
+<h2 id="requirements-生成和使用"><a href="#requirements-生成和使用" class="headerlink" title="requirements 生成和使用"></a>requirements 生成和使用</h2><p>在项目中安装新的包之后，可以运行以下命令更新 <code>requirements</code> 文件</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">pip freeze &gt; requirements.txt</span><br></pre></td></tr></table></figure>
+
+<p><code>requirements.txt</code> 文件内容示例：</p>
+<figure class="highlight shell"><figcaption><span>requirements.txt</span></figcaption><table><tr><td class="code"><pre><span class="line">asgiref==3.5.2</span><br><span class="line">Django==4.0</span><br><span class="line">django-mdeditor==0.1.20</span><br><span class="line">Markdown==3.3.7</span><br><span class="line">Pillow==9.2.0</span><br><span class="line">Pygments==2.12.0</span><br><span class="line">PyMySQL==1.0.2</span><br><span class="line">sqlparse==0.4.2</span><br><span class="line">uWSGI==2.0.20</span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<p>生成的文件中会包含项目需要的所有包以及精确的版本号信息，新环境部署时，可使用以下命令安装依赖包</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">pip install -r requirements.txt</span><br></pre></td></tr></table></figure>
+]]></content>
+      <categories>
+        <category>Python</category>
+      </categories>
+      <tags>
+        <tag>Python</tag>
+      </tags>
+  </entry>
+  <entry>
     <title>python set 用法</title>
     <url>/202406141646/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><p>在 Python 中， <code>set</code> 是一种无序的、可变的集合数据类型，用于存储唯一的元素。它主要用于快速去重和集合运算（如交集、并集、差集等）。</p>
@@ -32145,6 +32352,38 @@ width: 20%;
       </tags>
   </entry>
   <entry>
+    <title>python 虚拟环境</title>
+    <url>/202208161730/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h3 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h3><ul>
+<li>Python 3.10</li>
+</ul>
+<h3 id="虚拟环境创建步骤"><a href="#虚拟环境创建步骤" class="headerlink" title="虚拟环境创建步骤"></a>虚拟环境创建步骤</h3><p>假定项目名为 <code>project01</code> , 目录名为 <code>project01</code></p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">mkdir project01</span><br><span class="line">cd project01</span><br><span class="line">python3 -m venv .</span><br></pre></td></tr></table></figure>
+
+<p>以上命令会在目录 <code>project01</code> 中创建虚拟环境，查看当前目录，会产生以下目录和文件</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">ls</span></span></span><br><span class="line">bin  include  lib  lib64  pyvenv.cfg</span><br></pre></td></tr></table></figure>
+
+<p>观察 <code>bin</code> 目录的内容，里面有 <code>python3</code> 、 <code>pip3</code> 等可执行文件，实际上是链接到 <code>Python</code> 系统目录的软链接。</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">ls</span> -l bin/</span></span><br><span class="line">total 36</span><br><span class="line">-rw-r--r-- 1 root root 1991 Aug 16 17:35 activate</span><br><span class="line">-rw-r--r-- 1 root root  917 Aug 16 17:35 activate.csh</span><br><span class="line">-rw-r--r-- 1 root root 2059 Aug 16 17:35 activate.fish</span><br><span class="line">-rw-r--r-- 1 root root 9033 Aug 16 17:35 Activate.ps1</span><br><span class="line">-rwxr-xr-x 1 root root  234 Aug 16 17:35 pip</span><br><span class="line">-rwxr-xr-x 1 root root  234 Aug 16 17:35 pip3</span><br><span class="line">-rwxr-xr-x 1 root root  234 Aug 16 17:35 pip3.10</span><br><span class="line">lrwxrwxrwx 1 root root   10 Aug 16 17:35 python -&gt; python3.10</span><br><span class="line">lrwxrwxrwx 1 root root   10 Aug 16 17:35 python3 -&gt; python3.10</span><br><span class="line">lrwxrwxrwx 1 root root   25 Aug 16 17:35 python3.10 -&gt; /usr/local/bin/python3.10</span><br></pre></td></tr></table></figure>
+
+<p><code>Linux</code> 环境使用以下命令激活虚拟环境</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">source</span> bin/activate</span></span><br><span class="line">(project01) [root@localhost project01]#</span><br></pre></td></tr></table></figure>
+
+<p>命令提示符变了，有个 <code>(project01)</code> 前缀，表示当前环境是一个名为 <code>project01</code> 的 Python 环境。<br>在此虚拟环境中安装包，都会被安装到 <code>(project01)</code> 环境下，具体目录为 <code>project01/lib/python3.10/site-packages/</code> ，系统 Python 环境不受任何影响，也就是说， <code>project01</code> 这个环境是专门针对 <code>project01</code> 应用（项目）创建的，和系统 python 环境或其他应用互不影响。  </p>
+<p>要退出当前虚拟环境，可以执行以下命令</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">deactivate</span><br></pre></td></tr></table></figure>
+
+<p>退出虚拟环境后，再执行如 <code>pip3 install</code> 命令安装的包，会安装到系统 Python 环境。<br>完全可以针对每个应用创建独立的 Python 运行环境，这样就可以对每个应用的 Python 环境进行隔离。</p>
+<p>如果不再使用某个 <code>venv</code> ，例如 <code>project01</code> ，删除它也很简单。首先确认该 <code>venv</code> 没有处于 <code>激活</code> 状态，然后直接把整个目录 <code>project01</code> 删掉就行。</p>
+]]></content>
+      <categories>
+        <category>Python</category>
+      </categories>
+      <tags>
+        <tag>Python</tag>
+      </tags>
+  </entry>
+  <entry>
     <title>向 Telegram 发送消息</title>
     <url>/202306011739/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
@@ -32184,38 +32423,6 @@ width: 20%;
       </categories>
       <tags>
         <tag>Linux</tag>
-      </tags>
-  </entry>
-  <entry>
-    <title>python 虚拟环境</title>
-    <url>/202208161730/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h3 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h3><ul>
-<li>Python 3.10</li>
-</ul>
-<h3 id="虚拟环境创建步骤"><a href="#虚拟环境创建步骤" class="headerlink" title="虚拟环境创建步骤"></a>虚拟环境创建步骤</h3><p>假定项目名为 <code>project01</code> , 目录名为 <code>project01</code></p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">mkdir project01</span><br><span class="line">cd project01</span><br><span class="line">python3 -m venv .</span><br></pre></td></tr></table></figure>
-
-<p>以上命令会在目录 <code>project01</code> 中创建虚拟环境，查看当前目录，会产生以下目录和文件</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">ls</span></span></span><br><span class="line">bin  include  lib  lib64  pyvenv.cfg</span><br></pre></td></tr></table></figure>
-
-<p>观察 <code>bin</code> 目录的内容，里面有 <code>python3</code> 、 <code>pip3</code> 等可执行文件，实际上是链接到 <code>Python</code> 系统目录的软链接。</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">ls</span> -l bin/</span></span><br><span class="line">total 36</span><br><span class="line">-rw-r--r-- 1 root root 1991 Aug 16 17:35 activate</span><br><span class="line">-rw-r--r-- 1 root root  917 Aug 16 17:35 activate.csh</span><br><span class="line">-rw-r--r-- 1 root root 2059 Aug 16 17:35 activate.fish</span><br><span class="line">-rw-r--r-- 1 root root 9033 Aug 16 17:35 Activate.ps1</span><br><span class="line">-rwxr-xr-x 1 root root  234 Aug 16 17:35 pip</span><br><span class="line">-rwxr-xr-x 1 root root  234 Aug 16 17:35 pip3</span><br><span class="line">-rwxr-xr-x 1 root root  234 Aug 16 17:35 pip3.10</span><br><span class="line">lrwxrwxrwx 1 root root   10 Aug 16 17:35 python -&gt; python3.10</span><br><span class="line">lrwxrwxrwx 1 root root   10 Aug 16 17:35 python3 -&gt; python3.10</span><br><span class="line">lrwxrwxrwx 1 root root   25 Aug 16 17:35 python3.10 -&gt; /usr/local/bin/python3.10</span><br></pre></td></tr></table></figure>
-
-<p><code>Linux</code> 环境使用以下命令激活虚拟环境</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">source</span> bin/activate</span></span><br><span class="line">(project01) [root@localhost project01]#</span><br></pre></td></tr></table></figure>
-
-<p>命令提示符变了，有个 <code>(project01)</code> 前缀，表示当前环境是一个名为 <code>project01</code> 的 Python 环境。<br>在此虚拟环境中安装包，都会被安装到 <code>(project01)</code> 环境下，具体目录为 <code>project01/lib/python3.10/site-packages/</code> ，系统 Python 环境不受任何影响，也就是说， <code>project01</code> 这个环境是专门针对 <code>project01</code> 应用（项目）创建的，和系统 python 环境或其他应用互不影响。  </p>
-<p>要退出当前虚拟环境，可以执行以下命令</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">deactivate</span><br></pre></td></tr></table></figure>
-
-<p>退出虚拟环境后，再执行如 <code>pip3 install</code> 命令安装的包，会安装到系统 Python 环境。<br>完全可以针对每个应用创建独立的 Python 运行环境，这样就可以对每个应用的 Python 环境进行隔离。</p>
-<p>如果不再使用某个 <code>venv</code> ，例如 <code>project01</code> ，删除它也很简单。首先确认该 <code>venv</code> 没有处于 <code>激活</code> 状态，然后直接把整个目录 <code>project01</code> 删掉就行。</p>
-]]></content>
-      <categories>
-        <category>Python</category>
-      </categories>
-      <tags>
-        <tag>Python</tag>
       </tags>
   </entry>
   <entry>
@@ -33106,36 +33313,6 @@ width: 20%;
       </tags>
   </entry>
   <entry>
-    <title>spinnaker 常见用法</title>
-    <url>/202211101344/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
-<li>Spinnaker 1.29.0</li>
-<li>Kubernetes 1.24.7</li>
-</ul>
-<h1 id="Spinnaker-引用-Kubernetes-中的-Namespace"><a href="#Spinnaker-引用-Kubernetes-中的-Namespace" class="headerlink" title="Spinnaker 引用 Kubernetes 中的 Namespace"></a>Spinnaker 引用 Kubernetes 中的 Namespace</h1><p>Kubernetes 中的 Namespace，对应 Spinnaker 中的 Application，当 <strong>在 Kubernetes 中创建 Namespace ，并在此 Namespace 创建资源后</strong> ，Spinnaker 会自动读取到此 Namespace，并显示在 Applications 中。</p>
-<h1 id="Pipelines-中引用-Docker-Registry-类型的触发器"><a href="#Pipelines-中引用-Docker-Registry-类型的触发器" class="headerlink" title="Pipelines 中引用 Docker Registry 类型的触发器"></a>Pipelines 中引用 Docker Registry 类型的触发器</h1><p>在 Pipelines 中配置 Docker Registry 类型的触发器，并在后面的 Stage 中自动引用。</p>
-<ol>
-<li><p>在要配置的 Pipeline 的 <code>Configuration</code> 部分，配置 <code>Automated Triggers</code> ，选择 <code>type</code> 为 <code>Docker Registry</code><br> <img src="https://i.0920811.xyz/img_85.png"></p>
-<ul>
-<li>Registry Name - 为 <a href="https://0920811.xyz/202210121639/#添加自建的私有-docker-镜像源">Halyard 中配置的 Docker Registry 的认证信息</a> 的名称</li>
-<li>Organization - 对应 Docker Registry （如 Harbor） 中的 Projects</li>
-</ul>
-</li>
-<li><p>Stage 中使用以下方式引用镜像</p>
-<p> <code>image: &#39;$&#123;trigger.artifacts[0].reference&#125;&#39;</code></p>
-<p> <code>$&#123;trigger&#125;</code> 为镜像名称，当一个镜像名下有多个不同标签的镜像时， <code>$&#123;trigger.artifacts[0]</code> 表示第一个镜像，依此类推。 <code>$&#123;trigger.artifacts[0].reference&#125;</code> 值为第一个镜像的完整镜像名加标签。<br> <img src="https://i.0920811.xyz/img_86.png"></p>
-</li>
-</ol>
-<span id="more"></span>
-]]></content>
-      <categories>
-        <category>Kubernetes</category>
-      </categories>
-      <tags>
-        <tag>Spinnaker</tag>
-      </tags>
-  </entry>
-  <entry>
     <title>ssh 常见配置</title>
     <url>/202208171033/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
@@ -33243,6 +33420,36 @@ width: 20%;
       <tags>
         <tag>Linux</tag>
         <tag>ssh</tag>
+      </tags>
+  </entry>
+  <entry>
+    <title>spinnaker 常见用法</title>
+    <url>/202211101344/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
+<li>Spinnaker 1.29.0</li>
+<li>Kubernetes 1.24.7</li>
+</ul>
+<h1 id="Spinnaker-引用-Kubernetes-中的-Namespace"><a href="#Spinnaker-引用-Kubernetes-中的-Namespace" class="headerlink" title="Spinnaker 引用 Kubernetes 中的 Namespace"></a>Spinnaker 引用 Kubernetes 中的 Namespace</h1><p>Kubernetes 中的 Namespace，对应 Spinnaker 中的 Application，当 <strong>在 Kubernetes 中创建 Namespace ，并在此 Namespace 创建资源后</strong> ，Spinnaker 会自动读取到此 Namespace，并显示在 Applications 中。</p>
+<h1 id="Pipelines-中引用-Docker-Registry-类型的触发器"><a href="#Pipelines-中引用-Docker-Registry-类型的触发器" class="headerlink" title="Pipelines 中引用 Docker Registry 类型的触发器"></a>Pipelines 中引用 Docker Registry 类型的触发器</h1><p>在 Pipelines 中配置 Docker Registry 类型的触发器，并在后面的 Stage 中自动引用。</p>
+<ol>
+<li><p>在要配置的 Pipeline 的 <code>Configuration</code> 部分，配置 <code>Automated Triggers</code> ，选择 <code>type</code> 为 <code>Docker Registry</code><br> <img src="https://i.0920811.xyz/img_85.png"></p>
+<ul>
+<li>Registry Name - 为 <a href="https://0920811.xyz/202210121639/#添加自建的私有-docker-镜像源">Halyard 中配置的 Docker Registry 的认证信息</a> 的名称</li>
+<li>Organization - 对应 Docker Registry （如 Harbor） 中的 Projects</li>
+</ul>
+</li>
+<li><p>Stage 中使用以下方式引用镜像</p>
+<p> <code>image: &#39;$&#123;trigger.artifacts[0].reference&#125;&#39;</code></p>
+<p> <code>$&#123;trigger&#125;</code> 为镜像名称，当一个镜像名下有多个不同标签的镜像时， <code>$&#123;trigger.artifacts[0]</code> 表示第一个镜像，依此类推。 <code>$&#123;trigger.artifacts[0].reference&#125;</code> 值为第一个镜像的完整镜像名加标签。<br> <img src="https://i.0920811.xyz/img_86.png"></p>
+</li>
+</ol>
+<span id="more"></span>
+]]></content>
+      <categories>
+        <category>Kubernetes</category>
+      </categories>
+      <tags>
+        <tag>Spinnaker</tag>
       </tags>
   </entry>
   <entry>
@@ -33462,41 +33669,6 @@ width: 20%;
       <categories>
         <category>Tools</category>
       </categories>
-  </entry>
-  <entry>
-    <title>Suse 发行版软件包管理命令使用介绍</title>
-    <url>/202309221652/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><p>在 SUSE Linux（无论是 openSUSE 还是 SUSE Linux Enterprise Server）中，可以使用 <code>zypper</code> 命令行工具来管理和安装软件包。</p>
-<h1 id="更新软件包数据库"><a href="#更新软件包数据库" class="headerlink" title="更新软件包数据库"></a>更新软件包数据库</h1><p>在安装任何新的软件包之前，建议首先更新你的软件包数据库，以确保你拥有最新的软件包信息。</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sudo zypper refresh</span><br></pre></td></tr></table></figure>
-
-<h1 id="搜索软件包"><a href="#搜索软件包" class="headerlink" title="搜索软件包"></a>搜索软件包</h1><p>如果你不确定软件包的确切名称，可以使用 zypper search 来查找它</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">zypper search &lt;package-name&gt;</span><br></pre></td></tr></table></figure>
-
-<h1 id="安装软件包"><a href="#安装软件包" class="headerlink" title="安装软件包"></a>安装软件包</h1><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sudo zypper install &lt;package-name&gt;</span><br></pre></td></tr></table></figure>
-
-<h1 id="查询软件包信息"><a href="#查询软件包信息" class="headerlink" title="查询软件包信息"></a>查询软件包信息</h1><p>要查看关于特定软件包的详细信息，包括描述、版本和依赖关系等，可以使用</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">zypper info &lt;package-name&gt;</span><br></pre></td></tr></table></figure>
-
-<h1 id="卸载软件包"><a href="#卸载软件包" class="headerlink" title="卸载软件包"></a>卸载软件包</h1><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sudo zypper remove &lt;package-name&gt;</span><br></pre></td></tr></table></figure>
-
-<h1 id="升级系统"><a href="#升级系统" class="headerlink" title="升级系统"></a>升级系统</h1><p>要升级所有已安装的软件包到其最新版本，可以使用以下命令</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sudo zypper update</span><br></pre></td></tr></table></figure>
-
-<h1 id="常用软件包安装"><a href="#常用软件包安装" class="headerlink" title="常用软件包安装"></a>常用软件包安装</h1><p>以下示例安装常用工具包</p>
-<ul>
-<li><code>net-tools</code> ，提供 <code>netstat</code> 命令</li>
-<li><code>iproute2</code> 提供 <code>ip</code> 、 <code>ss</code> 等命令</li>
-<li><code>iputils</code> 提供 <code>ping</code> 命令</li>
-</ul>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sudo zypper refresh</span><br><span class="line">sudo zypper install net-tools</span><br><span class="line">zypper install iproute2</span><br><span class="line">sudo zypper install iputils</span><br></pre></td></tr></table></figure>
-]]></content>
-      <categories>
-        <category>Linux</category>
-      </categories>
-      <tags>
-        <tag>Linux</tag>
-      </tags>
   </entry>
   <entry>
     <title>腾讯云相关配置</title>
@@ -33760,6 +33932,41 @@ width: 20%;
       <categories>
         <category>Tools</category>
       </categories>
+  </entry>
+  <entry>
+    <title>Suse 发行版软件包管理命令使用介绍</title>
+    <url>/202309221652/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><p>在 SUSE Linux（无论是 openSUSE 还是 SUSE Linux Enterprise Server）中，可以使用 <code>zypper</code> 命令行工具来管理和安装软件包。</p>
+<h1 id="更新软件包数据库"><a href="#更新软件包数据库" class="headerlink" title="更新软件包数据库"></a>更新软件包数据库</h1><p>在安装任何新的软件包之前，建议首先更新你的软件包数据库，以确保你拥有最新的软件包信息。</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sudo zypper refresh</span><br></pre></td></tr></table></figure>
+
+<h1 id="搜索软件包"><a href="#搜索软件包" class="headerlink" title="搜索软件包"></a>搜索软件包</h1><p>如果你不确定软件包的确切名称，可以使用 zypper search 来查找它</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">zypper search &lt;package-name&gt;</span><br></pre></td></tr></table></figure>
+
+<h1 id="安装软件包"><a href="#安装软件包" class="headerlink" title="安装软件包"></a>安装软件包</h1><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sudo zypper install &lt;package-name&gt;</span><br></pre></td></tr></table></figure>
+
+<h1 id="查询软件包信息"><a href="#查询软件包信息" class="headerlink" title="查询软件包信息"></a>查询软件包信息</h1><p>要查看关于特定软件包的详细信息，包括描述、版本和依赖关系等，可以使用</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">zypper info &lt;package-name&gt;</span><br></pre></td></tr></table></figure>
+
+<h1 id="卸载软件包"><a href="#卸载软件包" class="headerlink" title="卸载软件包"></a>卸载软件包</h1><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sudo zypper remove &lt;package-name&gt;</span><br></pre></td></tr></table></figure>
+
+<h1 id="升级系统"><a href="#升级系统" class="headerlink" title="升级系统"></a>升级系统</h1><p>要升级所有已安装的软件包到其最新版本，可以使用以下命令</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sudo zypper update</span><br></pre></td></tr></table></figure>
+
+<h1 id="常用软件包安装"><a href="#常用软件包安装" class="headerlink" title="常用软件包安装"></a>常用软件包安装</h1><p>以下示例安装常用工具包</p>
+<ul>
+<li><code>net-tools</code> ，提供 <code>netstat</code> 命令</li>
+<li><code>iproute2</code> 提供 <code>ip</code> 、 <code>ss</code> 等命令</li>
+<li><code>iputils</code> 提供 <code>ping</code> 命令</li>
+</ul>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">sudo zypper refresh</span><br><span class="line">sudo zypper install net-tools</span><br><span class="line">zypper install iproute2</span><br><span class="line">sudo zypper install iputils</span><br></pre></td></tr></table></figure>
+]]></content>
+      <categories>
+        <category>Linux</category>
+      </categories>
+      <tags>
+        <tag>Linux</tag>
+      </tags>
   </entry>
   <entry>
     <title>浏览器插件制作流程</title>
@@ -34258,59 +34465,6 @@ width: 20%;
       </tags>
   </entry>
   <entry>
-    <title>vim</title>
-    <url>/202208181117/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
-<li>Centos 7</li>
-</ul>
-<h1 id="vim-配置"><a href="#vim-配置" class="headerlink" title="vim 配置"></a>vim 配置</h1><p><code>vim</code> 启动时会读取 <code>/etc/vimrc</code> （全局配置） 和 <code>~/.vimrc</code> （用户配置）</p>
-<p>常用配置如下，使用 <code>&quot;</code> 注释</p>
-<figure class="highlight shell"><figcaption><span>/etc/vimrc</span></figcaption><table><tr><td class="code"><pre><span class="line">&quot; 自动缩进 </span><br><span class="line">set ai</span><br><span class="line">set autoindent</span><br><span class="line"></span><br><span class="line">&quot; 保存历史命令数量</span><br><span class="line">set history=50</span><br><span class="line"></span><br><span class="line">&quot; 右下角显示当前鼠标位置（行列数）</span><br><span class="line">set ruler</span><br><span class="line"></span><br><span class="line">&quot; 鼠标位置所在行显示下划线</span><br><span class="line">set cursorline</span><br><span class="line"></span><br><span class="line">&quot; 开启语法高亮</span><br><span class="line">syntax on</span><br><span class="line"></span><br><span class="line">&quot; 高亮搜索结果</span><br><span class="line">set hlsearch</span><br><span class="line"></span><br><span class="line">&quot; 搜索时不区分大小写</span><br><span class="line">set ignorecase</span><br><span class="line"></span><br><span class="line">&quot; 将 tab 转换为空格</span><br><span class="line">set expandtab</span><br><span class="line"></span><br><span class="line">&quot; tab 转换为4个空格</span><br><span class="line">set tabstop=4</span><br><span class="line"></span><br><span class="line">&quot; 删除时，可以一次删除4个空格</span><br><span class="line">set softtabstop=4</span><br><span class="line"></span><br><span class="line">&quot; 显示行数</span><br><span class="line">set nu</span><br><span class="line"></span><br><span class="line">&quot; 禁用格式化指令。</span><br><span class="line">set paste</span><br></pre></td></tr></table></figure>
-
-<span id="more"></span>
-
-<blockquote>
-<p><strong><code>set paste</code> 要谨慎配置，它会禁用所有的格式化指令，如 <code>set autoindent</code> 等，会导致其不可用</strong></p>
-</blockquote>
-<h1 id="vim-常见用法"><a href="#vim-常见用法" class="headerlink" title="vim 常见用法"></a>vim 常见用法</h1><h2 id="读写加解密文件"><a href="#读写加解密文件" class="headerlink" title="读写加解密文件"></a>读写加解密文件</h2><h3 id="创建新的加密文件"><a href="#创建新的加密文件" class="headerlink" title="创建新的加密文件"></a>创建新的加密文件</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">vim -x mysecfile</span><br></pre></td></tr></table></figure>
-
-<p>使用 <code>vim</code> 的 <code>-x</code> 选项，将创建一个新的文件，并提示需要设置加密密码，输入 2 次密码后，将进入 <code>vim</code> 界面，编辑完内容，保存后，产生的文件为 <code>vim</code> 加密的文件，使用 <code>file</code> 命令查看，显示如下</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">file mysecfile</span></span><br><span class="line">mysecfile: Vim encrypted file data</span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<p>之后要使用 <code>vim</code> 编辑此文件，都要按照提示输入密码，如果未输入密码或者输入的密码错误，打开的文件内容将显示为乱码，只有输入正确的密码，才能看到正确的文件内容，如果使用其他编辑器，可以直接打开文件，但是内容乱码  </p>
-<h3 id="加密已有文件"><a href="#加密已有文件" class="headerlink" title="加密已有文件"></a>加密已有文件</h3><p>对于已经存在的未加密文件，使用 <code>vim</code> 的 <code>-x</code> 选项时，会要求输入密码，此时不输入密码，或者随便输入，都会打开正确的文件内容(因为文件并未被 <code>vim</code> 加密保护)  </p>
-<p>对于已经存在的未加密文件，若要使用 <code>vim</code> 进行加密，可以在 <code>vim</code> 打开文件后，使用 <code>vim</code> 的 <code>X</code> 命令对文件进行加密。具体操作为： 在 <code>vim</code> 的一般模式下（按 <code>Esc</code> 进入），输入</p>
-<figure class="highlight text"><table><tr><td class="code"><pre><span class="line">:X</span><br></pre></td></tr></table></figure>
-
-<p>确定后 <code>vim</code> 会提示输入 2 次密码，完成加密，最后保存文件</p>
-<figure class="highlight shell"><figcaption><span>vim</span></figcaption><table><tr><td class="code"><pre><span class="line">:wq</span><br></pre></td></tr></table></figure>
-
-<blockquote>
-<p><strong>对于 <code>vim</code> 已经加密的文件，如果使用 <code>vim</code> 打开时输入错误的密码或者未输入密码，打开文件显示乱码，此时如果对文件进行了保存，会导致乱码被保存为文件内容，导致文件内容丢失</strong></p>
-</blockquote>
-<h3 id="文件解密"><a href="#文件解密" class="headerlink" title="文件解密"></a>文件解密</h3><p>对 <code>vim</code> 已加密的文件，需要解密的话，在正确打开文件后，可以通过 <a href="#%E5%8A%A0%E5%AF%86%E5%B7%B2%E6%9C%89%E6%96%87%E4%BB%B6">加密已有文件</a> 中的步骤，将文件密码设置为空即可<br>或者正确打开加密文件后，进入一般模式下，执行以下命令</p>
-<figure class="highlight shell"><figcaption><span>vim</span></figcaption><table><tr><td class="code"><pre><span class="line">:set key=</span><br></pre></td></tr></table></figure>
-
-<h1 id="常见错误"><a href="#常见错误" class="headerlink" title="常见错误"></a>常见错误</h1><h2 id="vim-INSERT-模式中无法使用鼠标复制粘贴"><a href="#vim-INSERT-模式中无法使用鼠标复制粘贴" class="headerlink" title="vim INSERT 模式中无法使用鼠标复制粘贴"></a>vim INSERT 模式中无法使用鼠标复制粘贴</h2><p><strong>环境信息</strong> ：</p>
-<ul>
-<li>Debian GNU&#x2F;Linux 12</li>
-<li>VIM - Vi IMproved 9.0</li>
-</ul>
-<p>在 Debian 的 Docker 镜像中安装 <code>apt install vim</code> 后， 在 <code>vim</code> INSERT 模式下无法使用鼠标复制粘贴内容，这是由于 <code>vim</code> 默认的鼠标配置干扰了鼠标操作。 <strong>禁用鼠标模式即可解决</strong></p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">:set mouse=</span><br></pre></td></tr></table></figure>
-
-<p>复制粘贴到 <code>vim</code> 后格式可能会错乱，使用 <code>paste</code> 模式解决</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">:set paste</span><br></pre></td></tr></table></figure>
-]]></content>
-      <categories>
-        <category>Linux</category>
-        <category>常用命令</category>
-      </categories>
-      <tags>
-        <tag>Linux</tag>
-      </tags>
-  </entry>
-  <entry>
     <title>Philippines VISA</title>
     <url>/202609160000/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="菲律宾-VISA"><a href="#菲律宾-VISA" class="headerlink" title="菲律宾 VISA"></a>菲律宾 VISA</h1><h2 id="SRRV-Classic（普通外籍人士走这条）"><a href="#SRRV-Classic（普通外籍人士走这条）" class="headerlink" title="SRRV Classic（普通外籍人士走这条）"></a>SRRV Classic（普通外籍人士走这条）</h2><p>押金按年龄和有无养老金分四档：</p>
@@ -34362,6 +34516,59 @@ width: 20%;
       </categories>
       <tags>
         <tag>生活日常</tag>
+      </tags>
+  </entry>
+  <entry>
+    <title>vim</title>
+    <url>/202208181117/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
+<li>Centos 7</li>
+</ul>
+<h1 id="vim-配置"><a href="#vim-配置" class="headerlink" title="vim 配置"></a>vim 配置</h1><p><code>vim</code> 启动时会读取 <code>/etc/vimrc</code> （全局配置） 和 <code>~/.vimrc</code> （用户配置）</p>
+<p>常用配置如下，使用 <code>&quot;</code> 注释</p>
+<figure class="highlight shell"><figcaption><span>/etc/vimrc</span></figcaption><table><tr><td class="code"><pre><span class="line">&quot; 自动缩进 </span><br><span class="line">set ai</span><br><span class="line">set autoindent</span><br><span class="line"></span><br><span class="line">&quot; 保存历史命令数量</span><br><span class="line">set history=50</span><br><span class="line"></span><br><span class="line">&quot; 右下角显示当前鼠标位置（行列数）</span><br><span class="line">set ruler</span><br><span class="line"></span><br><span class="line">&quot; 鼠标位置所在行显示下划线</span><br><span class="line">set cursorline</span><br><span class="line"></span><br><span class="line">&quot; 开启语法高亮</span><br><span class="line">syntax on</span><br><span class="line"></span><br><span class="line">&quot; 高亮搜索结果</span><br><span class="line">set hlsearch</span><br><span class="line"></span><br><span class="line">&quot; 搜索时不区分大小写</span><br><span class="line">set ignorecase</span><br><span class="line"></span><br><span class="line">&quot; 将 tab 转换为空格</span><br><span class="line">set expandtab</span><br><span class="line"></span><br><span class="line">&quot; tab 转换为4个空格</span><br><span class="line">set tabstop=4</span><br><span class="line"></span><br><span class="line">&quot; 删除时，可以一次删除4个空格</span><br><span class="line">set softtabstop=4</span><br><span class="line"></span><br><span class="line">&quot; 显示行数</span><br><span class="line">set nu</span><br><span class="line"></span><br><span class="line">&quot; 禁用格式化指令。</span><br><span class="line">set paste</span><br></pre></td></tr></table></figure>
+
+<span id="more"></span>
+
+<blockquote>
+<p><strong><code>set paste</code> 要谨慎配置，它会禁用所有的格式化指令，如 <code>set autoindent</code> 等，会导致其不可用</strong></p>
+</blockquote>
+<h1 id="vim-常见用法"><a href="#vim-常见用法" class="headerlink" title="vim 常见用法"></a>vim 常见用法</h1><h2 id="读写加解密文件"><a href="#读写加解密文件" class="headerlink" title="读写加解密文件"></a>读写加解密文件</h2><h3 id="创建新的加密文件"><a href="#创建新的加密文件" class="headerlink" title="创建新的加密文件"></a>创建新的加密文件</h3><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">vim -x mysecfile</span><br></pre></td></tr></table></figure>
+
+<p>使用 <code>vim</code> 的 <code>-x</code> 选项，将创建一个新的文件，并提示需要设置加密密码，输入 2 次密码后，将进入 <code>vim</code> 界面，编辑完内容，保存后，产生的文件为 <code>vim</code> 加密的文件，使用 <code>file</code> 命令查看，显示如下</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash">file mysecfile</span></span><br><span class="line">mysecfile: Vim encrypted file data</span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<p>之后要使用 <code>vim</code> 编辑此文件，都要按照提示输入密码，如果未输入密码或者输入的密码错误，打开的文件内容将显示为乱码，只有输入正确的密码，才能看到正确的文件内容，如果使用其他编辑器，可以直接打开文件，但是内容乱码  </p>
+<h3 id="加密已有文件"><a href="#加密已有文件" class="headerlink" title="加密已有文件"></a>加密已有文件</h3><p>对于已经存在的未加密文件，使用 <code>vim</code> 的 <code>-x</code> 选项时，会要求输入密码，此时不输入密码，或者随便输入，都会打开正确的文件内容(因为文件并未被 <code>vim</code> 加密保护)  </p>
+<p>对于已经存在的未加密文件，若要使用 <code>vim</code> 进行加密，可以在 <code>vim</code> 打开文件后，使用 <code>vim</code> 的 <code>X</code> 命令对文件进行加密。具体操作为： 在 <code>vim</code> 的一般模式下（按 <code>Esc</code> 进入），输入</p>
+<figure class="highlight text"><table><tr><td class="code"><pre><span class="line">:X</span><br></pre></td></tr></table></figure>
+
+<p>确定后 <code>vim</code> 会提示输入 2 次密码，完成加密，最后保存文件</p>
+<figure class="highlight shell"><figcaption><span>vim</span></figcaption><table><tr><td class="code"><pre><span class="line">:wq</span><br></pre></td></tr></table></figure>
+
+<blockquote>
+<p><strong>对于 <code>vim</code> 已经加密的文件，如果使用 <code>vim</code> 打开时输入错误的密码或者未输入密码，打开文件显示乱码，此时如果对文件进行了保存，会导致乱码被保存为文件内容，导致文件内容丢失</strong></p>
+</blockquote>
+<h3 id="文件解密"><a href="#文件解密" class="headerlink" title="文件解密"></a>文件解密</h3><p>对 <code>vim</code> 已加密的文件，需要解密的话，在正确打开文件后，可以通过 <a href="#%E5%8A%A0%E5%AF%86%E5%B7%B2%E6%9C%89%E6%96%87%E4%BB%B6">加密已有文件</a> 中的步骤，将文件密码设置为空即可<br>或者正确打开加密文件后，进入一般模式下，执行以下命令</p>
+<figure class="highlight shell"><figcaption><span>vim</span></figcaption><table><tr><td class="code"><pre><span class="line">:set key=</span><br></pre></td></tr></table></figure>
+
+<h1 id="常见错误"><a href="#常见错误" class="headerlink" title="常见错误"></a>常见错误</h1><h2 id="vim-INSERT-模式中无法使用鼠标复制粘贴"><a href="#vim-INSERT-模式中无法使用鼠标复制粘贴" class="headerlink" title="vim INSERT 模式中无法使用鼠标复制粘贴"></a>vim INSERT 模式中无法使用鼠标复制粘贴</h2><p><strong>环境信息</strong> ：</p>
+<ul>
+<li>Debian GNU&#x2F;Linux 12</li>
+<li>VIM - Vi IMproved 9.0</li>
+</ul>
+<p>在 Debian 的 Docker 镜像中安装 <code>apt install vim</code> 后， 在 <code>vim</code> INSERT 模式下无法使用鼠标复制粘贴内容，这是由于 <code>vim</code> 默认的鼠标配置干扰了鼠标操作。 <strong>禁用鼠标模式即可解决</strong></p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">:set mouse=</span><br></pre></td></tr></table></figure>
+
+<p>复制粘贴到 <code>vim</code> 后格式可能会错乱，使用 <code>paste</code> 模式解决</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">:set paste</span><br></pre></td></tr></table></figure>
+]]></content>
+      <categories>
+        <category>Linux</category>
+        <category>常用命令</category>
+      </categories>
+      <tags>
+        <tag>Linux</tag>
       </tags>
   </entry>
   <entry>
@@ -34904,6 +35111,39 @@ width: 20%;
       </tags>
   </entry>
   <entry>
+    <title>网宿云存储 python sdk 常用操作</title>
+    <url>/f63bf868/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
+<li><p>Centos7</p>
+</li>
+<li><p>Python3</p>
+</li>
+<li><p>wcs-python3-sdk (5.0.35)</p>
+</li>
+</ul>
+<p>网宿云 python sdk 安装命令 <code>pip3 install wcs-python3-sdk</code> ， 安装后包含 cli 工具 <code>wcscmd</code></p>
+<h1 id="初始化配置"><a href="#初始化配置" class="headerlink" title="初始化配置"></a>初始化配置</h1><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">wcscmd --configure [--config=FILE] </span><br></pre></td></tr></table></figure>
+
+<p><code>--config=FILE</code> 配置文件存储路径，默认 <code>~/.wcscfg</code> <sup id="fnref:1"><a href="#fn:1" rel="footnote"><span class="hint--top hint--error hint--medium hint--rounded hint--bounce" aria-label="[参考链接](https://github.com/Wangsu-Cloud-Storage/wcs-python-sdk)
+">[1]</span></a></sup></p>
+<h1 id="wcscmd-常用操作"><a href="#wcscmd-常用操作" class="headerlink" title="wcscmd 常用操作"></a>wcscmd 常用操作</h1><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">wcscmd listbucket </span><br><span class="line">wcscmd stat wcs://BUCKET/OBJECT  \# 查询文件信息</span><br><span class="line">wcscmd deletePrefix wcs://BUCKET PREFIX  \# 根据前缀（文件路径，必须从头开始匹配，不需要最前面的/）删除目录或文件</span><br><span class="line">wcscmd put wcs://BUCKET/file file</span><br><span class="line"></span><br></pre></td></tr></table></figure>
+
+<h2 id="列出所有的文件"><a href="#列出所有的文件" class="headerlink" title="列出所有的文件"></a>列出所有的文件</h2><p>以下命令列出所有文件列表，并写入文件中</p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">wcscmd listall wcs://BUCKET ./temp/f</span><br></pre></td></tr></table></figure>
+
+<h1 id="python3-sdk-操作"><a href="#python3-sdk-操作" class="headerlink" title="python3 sdk 操作"></a>python3 sdk 操作</h1><figure class="highlight python"><table><tr><td class="code"><pre><span class="line"><span class="keyword">from</span> wcs.commons.config <span class="keyword">import</span> Config</span><br><span class="line"><span class="keyword">from</span> wcs.services.client <span class="keyword">import</span> Client</span><br><span class="line"></span><br><span class="line">config_file = <span class="string">&quot;/root/.wcscfg&quot;</span></span><br><span class="line">cfg = Config(config_file)</span><br><span class="line">cli = Client(cfg)</span><br><span class="line">bucketName = <span class="string">&quot;TestBucket&quot;</span></span><br><span class="line">buckList = cli.bucket_list(bucketName, marker=<span class="string">&#x27;&#x27;</span>)    <span class="comment"># 列出bucket中的文件列表，每次最多获取1000个，第一页 `marker=&#x27;&#x27;`, 请求第一页的响应中marker的值为新的页的marker，可通过新的marker继续发起请求</span></span><br></pre></td></tr></table></figure>
+
+<h1 id="脚注"><a href="#脚注" class="headerlink" title="脚注"></a>脚注</h1><div id="footnotes"><hr><div id="footnotelist"><ol style="list-style: none; padding-left: 0; margin-left: 40px"><li id="fn:1"><span style="display: inline-block; vertical-align: top; padding-right: 10px; margin-left: -40px">1.</span><span style="display: inline-block; vertical-align: top; margin-left: 10px;"><a href="https://github.com/Wangsu-Cloud-Storage/wcs-python-sdk">参考链接</a><a href="#fnref:1" rev="footnote"> ↩</a></span></li></ol></div></div>]]></content>
+      <categories>
+        <category>云平台</category>
+        <category>网宿</category>
+      </categories>
+      <tags>
+        <tag>云平台</tag>
+        <tag>网宿</tag>
+      </tags>
+  </entry>
+  <entry>
     <title>网宿云 cdn 预热脚本</title>
     <url>/202207251026/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><p>将源站的内容主动预取到 CDN 节点，用户首次访问可直接命中缓存，即提升首次访问速度，又能有效缓解源站压力。</p>
@@ -35001,39 +35241,6 @@ width: 20%;
       </tags>
   </entry>
   <entry>
-    <title>网宿云存储 python sdk 常用操作</title>
-    <url>/f63bf868/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="环境信息"><a href="#环境信息" class="headerlink" title="环境信息"></a>环境信息</h1><ul>
-<li><p>Centos7</p>
-</li>
-<li><p>Python3</p>
-</li>
-<li><p>wcs-python3-sdk (5.0.35)</p>
-</li>
-</ul>
-<p>网宿云 python sdk 安装命令 <code>pip3 install wcs-python3-sdk</code> ， 安装后包含 cli 工具 <code>wcscmd</code></p>
-<h1 id="初始化配置"><a href="#初始化配置" class="headerlink" title="初始化配置"></a>初始化配置</h1><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">wcscmd --configure [--config=FILE] </span><br></pre></td></tr></table></figure>
-
-<p><code>--config=FILE</code> 配置文件存储路径，默认 <code>~/.wcscfg</code> <sup id="fnref:1"><a href="#fn:1" rel="footnote"><span class="hint--top hint--error hint--medium hint--rounded hint--bounce" aria-label="[参考链接](https://github.com/Wangsu-Cloud-Storage/wcs-python-sdk)
-">[1]</span></a></sup></p>
-<h1 id="wcscmd-常用操作"><a href="#wcscmd-常用操作" class="headerlink" title="wcscmd 常用操作"></a>wcscmd 常用操作</h1><figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">wcscmd listbucket </span><br><span class="line">wcscmd stat wcs://BUCKET/OBJECT  \# 查询文件信息</span><br><span class="line">wcscmd deletePrefix wcs://BUCKET PREFIX  \# 根据前缀（文件路径，必须从头开始匹配，不需要最前面的/）删除目录或文件</span><br><span class="line">wcscmd put wcs://BUCKET/file file</span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<h2 id="列出所有的文件"><a href="#列出所有的文件" class="headerlink" title="列出所有的文件"></a>列出所有的文件</h2><p>以下命令列出所有文件列表，并写入文件中</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line">wcscmd listall wcs://BUCKET ./temp/f</span><br></pre></td></tr></table></figure>
-
-<h1 id="python3-sdk-操作"><a href="#python3-sdk-操作" class="headerlink" title="python3 sdk 操作"></a>python3 sdk 操作</h1><figure class="highlight python"><table><tr><td class="code"><pre><span class="line"><span class="keyword">from</span> wcs.commons.config <span class="keyword">import</span> Config</span><br><span class="line"><span class="keyword">from</span> wcs.services.client <span class="keyword">import</span> Client</span><br><span class="line"></span><br><span class="line">config_file = <span class="string">&quot;/root/.wcscfg&quot;</span></span><br><span class="line">cfg = Config(config_file)</span><br><span class="line">cli = Client(cfg)</span><br><span class="line">bucketName = <span class="string">&quot;TestBucket&quot;</span></span><br><span class="line">buckList = cli.bucket_list(bucketName, marker=<span class="string">&#x27;&#x27;</span>)    <span class="comment"># 列出bucket中的文件列表，每次最多获取1000个，第一页 `marker=&#x27;&#x27;`, 请求第一页的响应中marker的值为新的页的marker，可通过新的marker继续发起请求</span></span><br></pre></td></tr></table></figure>
-
-<h1 id="脚注"><a href="#脚注" class="headerlink" title="脚注"></a>脚注</h1><div id="footnotes"><hr><div id="footnotelist"><ol style="list-style: none; padding-left: 0; margin-left: 40px"><li id="fn:1"><span style="display: inline-block; vertical-align: top; padding-right: 10px; margin-left: -40px">1.</span><span style="display: inline-block; vertical-align: top; margin-left: 10px;"><a href="https://github.com/Wangsu-Cloud-Storage/wcs-python-sdk">参考链接</a><a href="#fnref:1" rev="footnote"> ↩</a></span></li></ol></div></div>]]></content>
-      <categories>
-        <category>云平台</category>
-        <category>网宿</category>
-      </categories>
-      <tags>
-        <tag>云平台</tag>
-        <tag>网宿</tag>
-      </tags>
-  </entry>
-  <entry>
     <title>婚礼用品</title>
     <url>/202403051140/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="伴手礼选择"><a href="#伴手礼选择" class="headerlink" title="伴手礼选择"></a>伴手礼选择</h1><h2 id="伴娘伴手礼"><a href="#伴娘伴手礼" class="headerlink" title="伴娘伴手礼"></a>伴娘伴手礼</h2><table>
@@ -35099,19 +35306,6 @@ width: 20%;
       </tags>
   </entry>
   <entry>
-    <title>Windows 小脚本</title>
-    <url>/202302251557/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="定时同步数据到-Linux-rsync-服务器"><a href="#定时同步数据到-Linux-rsync-服务器" class="headerlink" title="定时同步数据到 Linux rsync 服务器"></a>定时同步数据到 Linux rsync 服务器</h1><p>脚本内容如下，本示例中 Windows 版 <code>rsync</code> 客户端安装位置： <code>d:\cwrsync_6.2.4_x64_free\</code> ，密码文件路径： <code>d:\cwrsync_6.2.4_x64_free\rsync.client.pswd</code></p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"></span><br><span class="line">:start</span><br><span class="line">cd d:\</span><br><span class="line">cd cwrsync_6.2.4_x64_free</span><br><span class="line"></span><br><span class="line">.\bin\rsync.exe --progress -a -c -r -u -t --timeout=300 -z --password-file rsync.client.pswd --exclude &#x27;.idea&#x27; --exclude &#x27;rsync2Server.bat&#x27; /cygdrive/d/cwrsync_6.2.4_x64_free/data/ rsync@$&#123;RSYNC_SERVER&#125;:backup</span><br><span class="line"></span><br><span class="line">choice /t 5 /d y /n &gt;nul</span><br><span class="line"></span><br><span class="line">goto start</span><br></pre></td></tr></table></figure>
-]]></content>
-      <categories>
-        <category>Windows</category>
-      </categories>
-      <tags>
-        <tag>Windows</tag>
-      </tags>
-  </entry>
-  <entry>
     <title>windows 远程登录失败</title>
     <url>/f5e030ac/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h3 id="场景"><a href="#场景" class="headerlink" title="场景"></a>场景</h3><p>远程登录 windows 失败，报错:</p>
@@ -35137,6 +35331,19 @@ width: 20%;
       <categories>
         <category>Windows</category>
         <category>常见错误</category>
+      </categories>
+      <tags>
+        <tag>Windows</tag>
+      </tags>
+  </entry>
+  <entry>
+    <title>Windows 小脚本</title>
+    <url>/202302251557/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="定时同步数据到-Linux-rsync-服务器"><a href="#定时同步数据到-Linux-rsync-服务器" class="headerlink" title="定时同步数据到 Linux rsync 服务器"></a>定时同步数据到 Linux rsync 服务器</h1><p>脚本内容如下，本示例中 Windows 版 <code>rsync</code> 客户端安装位置： <code>d:\cwrsync_6.2.4_x64_free\</code> ，密码文件路径： <code>d:\cwrsync_6.2.4_x64_free\rsync.client.pswd</code></p>
+<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"></span><br><span class="line">:start</span><br><span class="line">cd d:\</span><br><span class="line">cd cwrsync_6.2.4_x64_free</span><br><span class="line"></span><br><span class="line">.\bin\rsync.exe --progress -a -c -r -u -t --timeout=300 -z --password-file rsync.client.pswd --exclude &#x27;.idea&#x27; --exclude &#x27;rsync2Server.bat&#x27; /cygdrive/d/cwrsync_6.2.4_x64_free/data/ rsync@$&#123;RSYNC_SERVER&#125;:backup</span><br><span class="line"></span><br><span class="line">choice /t 5 /d y /n &gt;nul</span><br><span class="line"></span><br><span class="line">goto start</span><br></pre></td></tr></table></figure>
+]]></content>
+      <categories>
+        <category>Windows</category>
       </categories>
       <tags>
         <tag>Windows</tag>
@@ -37565,190 +37772,6 @@ width: 20%;
       </categories>
   </entry>
   <entry>
-    <title>六十四卦之坤为地</title>
-    <url>/20250829163229/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="坤为地"><a href="#坤为地" class="headerlink" title="坤为地"></a>坤为地</h1><p><img src="https://i.0920811.xyz/img_342.png"></p>
-<p><strong>坤</strong> 是《周易》第二卦，纯阴之卦，是与 <strong>乾（刚健主动）</strong> 纯阳相对的 <strong>柔顺承正</strong> 之卦，象征 <strong>地的包容承载、阴的柔顺和辅助</strong></p>
-<figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">坤。元，亨，利牝马之贞。君子有攸往，先迷后得主。利西南得朋，东北丧朋。安贞，吉。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>彖</span></figcaption><table><tr><td class="code"><pre><span class="line">彖曰： 至哉坤元，万物资生，乃顺承天。坤厚载物，德合无疆。含弘光大，品物咸亨。牝马地类，行地无疆，柔顺利贞。君子攸行，先迷失道，后顺得常。西南得朋，乃于类行；东北丧朋，乃终有庆。安贞之吉，应地无疆。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：地势坤，君子以厚德载物。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>元，亨</strong> ： 和 <strong><a href="https://0920811.xyz/20250828163229/#乾为天">乾卦的 <code>元，亨</code> 相同</a>，坤 也具备 元亨 之德，但 乾 是主动（刚健）开创，坤 是主动承载顺从（承正）乾道</strong> 。</li>
-<li><strong>牝马之贞</strong> ： 母马。牝马性柔而健，行地无疆，又能顺随牡马（指公马，象征 乾道）而不自为主；用此象来指示 <strong>阴之正</strong> ，即 <strong>柔顺利贞</strong> 之德。 <strong>阴爻宜固守柔顺，则吉（贞、正）。</strong></li>
-<li><strong>攸往</strong> ： 攸，虚词，本义是 所、之所，表示 地方、处所、行为的对象。往，去、行动。攸往，通常表示 <strong>有所行（动）、有所作为、追求目标</strong></li>
-<li><strong>先迷后得主</strong> ： 主动为先则迷，顺道为后则得主（乾为主，坤为从）。言 <strong>阴之道 宜后不宜先</strong> 。 <strong>坤的 行动价值，在于 让正道的力量通过自身的承顺得以落地，而非主导先行</strong></li>
-<li><strong>利西南得朋，东北丧朋</strong> ： 朋，朋友、同伴、同类、志同道合者。 <strong>后天八卦中，坤主西南，为阴，象征和自己同属性（类）得朋；艮主东北，为阳，象征和自己不同属性（类）得朋</strong> 。往西南，会和志同道合者（朋，顺同类）共同协作，有利；往东北，不会有同伴（丧朋），但是会得主（得君者，臣之庆；得亲者，子之庆；得夫者，妇之庆。庆者，未有不离其朋而得者也），也是非常吉利。</li>
-<li><strong>安贞</strong> ： 安于正道（柔顺承载、辅助）、守正（柔顺之正）</li>
-<li><strong>地势坤</strong> ： 象征 地 之厚重、无边无际、高下相承、承载包容万物</li>
-</ul>
-<p><strong>乾坤如车之两轮、鸟之双翼，缺一则无法成事</strong> ：</p>
-<ul>
-<li><strong>乾为创始，坤为成终</strong> ，没有坤的 承载，乾的 开创 将毫无意义；没有乾的 引领，坤的 承载 将毫无方向，二者 相生相济，共同构成 生生不息的宇宙与人事规律</li>
-<li><strong>乾主知，坤主行</strong></li>
-<li><strong>乾为天，坤为地。乾坤并建，宇宙始备</strong></li>
-<li><strong>有乾无坤，则躁进而难久；有坤无乾，则寡断而失机。</strong></li>
-</ul>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>坤之德，顺以承乾，故利牝马之贞。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>坤之道，唯在承乾而已。坤若自为主，则迷而无所适。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>坤以顺承为体，故利牝马之贞。安于顺从，厚德以载物，则吉。</code></p>
-</li>
-</ul>
-<h2 id="初六"><a href="#初六" class="headerlink" title="初六"></a>初六</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">履霜，坚冰至。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：履霜坚冰，阴始凝也。驯致其道，至坚冰也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>履霜</strong> ： 履，踩、踏、接触。霜，薄寒之征，象征 <strong>阴柔力量的初始形态</strong> ，可指代 <strong>不利因素、负面趋势、潜在风险</strong></li>
-<li><strong>坚冰至</strong> ： 君子见微知著，履霜而知坚冰将至，象征 <strong>对初始微小的不利趋势（征兆）要 主动关注，警觉、不轻视，如此才能防微杜渐；初始微小的不利征兆，若不阻断，必然发展为重大危机</strong></li>
-<li><strong>阴始凝也</strong> ： 不利因素、消极趋势刚开始聚集。 <strong>阴始凝，是履霜、将至坚冰的因</strong> 。象征 <strong>负面力量从无到有，且开始主动聚集</strong></li>
-<li><strong>驯致其道，至坚冰也</strong> ： 驯，顺从、遵循、顺而渐（循序渐进）。 <strong>坚冰至</strong> 不是 突然发生的意外，而是负面因素遵循 <strong>渐进积累的发展</strong> 规律，逐步发展的必然结果。揭示了 <strong>微小隐患 → 渐进积累 → 重大危机</strong> 的规律，如 <strong>千丈之堤，以蝼蚁之穴溃</strong></li>
-</ul>
-<p><strong>初六为坤卦最下（初爻、下位），阴爻居阳位（不得位），一阴始生，位（下位）卑且弱，却正是阴气发动之端（初爻为 起点，对应事物发展的初始阶段，微小却关键），阴爻位不当，暗示 微而不正（阴的特质 柔缓、隐蔽、不张扬，易被忽视） 的萌芽最易被忽视</strong> 。需要警觉</p>
-<p><strong>初爻的 始，决定了此时 问题干预成本最低（阴始凝），若任由不利因素继续发展（驯致其道），必将造成重大危机（至坚冰），再去解决就需要付出更大代价</strong> ，初六的预警，本质是 <strong>在成本最低的阶段，解决最根本的问题</strong></p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>阴始凝也。履霜则知坚冰之将至，以微知著也。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>初六为阴之始，阴虽微，然不可忽；观其始，则可以知其终。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>阴之始凝，履霜则知坚冰之将至。君子见微而知著，防患于未然。</code></p>
-</li>
-</ul>
-<h2 id="六二"><a href="#六二" class="headerlink" title="六二"></a>六二</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">直，方，大，不习无不利。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：六二之动，直以方也；不习无不利，地道光也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>直，方，大</strong> ： 直，正直、内质刚正、柔顺承道的本真无妄。方，方正、守规矩、不偏倚（有准则、有边界）、坚守原则。大，无局限、能承载、包容无界的格局（有容乃大），承坤卦 <strong>大</strong> 德</li>
-<li><strong>不习无不利</strong> ： 习，本意为 学习、练习、修习，这里引申为刻意造作、违背本质的修饰。 <strong>不习无不利</strong> 指 <strong>无需刻意修饰、顺应坤德本真，包容承载万物，自然无往不利</strong></li>
-<li><strong>地道光也</strong> ： 地道，指 <strong>坤的根本规律（包容承载、柔顺承正）</strong> ；光，彰显光大、广大而明。</li>
-</ul>
-<p>六二爻，阴爻居阴位，得中得正，位在 <strong>内卦</strong> 之中，为坤之正主，是坤卦中最契合 <strong>地道本真（包容承载、柔顺承正）</strong> 的爻位，象征 <strong>柔顺力量达到 中正纯粹、自然天成 的境界</strong> ，故其德圆满， <strong>不习无不利</strong> （契合地道本真，无需刻意修饰，自然彰显价值光辉）</p>
-<p>直，方，大也是地得特性，古人认为天圆地方，地是方得，是直得，是广大得。</p>
-<p>六爻卦（重卦、六十四卦）中每个卦都有最主要得一爻，称为 <strong>卦主（一卦之主），也称作 主爻</strong> 。每卦包含 <strong>天（上、五爻）、地（初、二爻）、人（三、四爻），称为三才</strong> 。乾卦是天，九五为天位，是乾本位，是主爻（卦主）。坤卦是地，六二是地位，是坤本位，是主爻（卦主），最能代表地得特性。</p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>直者，不枉曲；方者，不偏倚；大者，无所不包也。不习而利者，性自然也。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>六二中正，以阴居阴，尽地之道，直方广大，不待勉强而然，故无不利。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>六二之德，直以方，大而无私，不待习而成，乃地道之光也。</code></p>
-</li>
-</ul>
-<h2 id="六三"><a href="#六三" class="headerlink" title="六三"></a>六三</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">含章可贞。或从王事，无成有终。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：含章可贞，以时发也；或从王事，知光大也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>含章</strong> ： 章，文采、才美、美德、才能； 含，包容、内含、藏而不露。 <strong>拥有才华却不刻意显露，如同美玉藏于石中，不轻易示人</strong></li>
-<li><strong>可贞</strong> ： 贞，守正、坚守正道、坚守原则。 <strong>坚守正道不违背原则、不放弃底线</strong></li>
-<li><strong>无成有终</strong> ： 无成，不是没有成就，而是 若从（以辅助者、实行者的角色，非主导者）王事，事成而不居功（不将成就归于自身）、不自傲，必能有好结果。</li>
-<li><strong>知光大也</strong> ： 知，智慧、学识。</li>
-</ul>
-<p>六三爻处 <strong>下卦终位，上接六四的临界位置</strong> ，已离田而尚未登天（未至四、五），阴爻居阳位，位不当，故 <strong>含而不敢先</strong> ；然紧邻外卦，才美已具（才华待显、辅助上位）。才美已盛而位未正，宜 <strong>隐藏锋芒而守正（含章可贞），待时而出，若从（顺应、跟随而非主导）王事，要以辅助者的角色行事，不居功（无成有终）</strong></p>
-<p><strong>或从王事，无成有终</strong> 的关键在于 <strong>从和无成</strong> ，要认清自己的位置和角色，以辅助者、实行者的角色，非主导者的角色辅助君主，彰显 坤 的特性。 <strong>无成</strong> 并非 <strong>否定个人价值，而是认清辅助者的定位，不居功、不自傲，这是 六三爻 在位不当的环境下 善终的关键</strong></p>
-<p><strong>含章可贞，以时发也</strong> ，含章并非 无所作为、消极避世，而是要在合适的时机（以时发，因势而发）显露才华（或从王事）。 <strong>含章可贞 是 以时发也 的前提和准备，以时发 是 含章可贞的 目的</strong> 。 <strong>时 指位势适配的时机，如 王事 需要辅助、自身位势安全时</strong></p>
-<p><strong>或从王事，知光大也</strong> ，到了合适的时机，可以从王事，其智慧才学（章）光大的表现。</p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>章之为德，明也。含章者，不显其明也。以阴居阳，处不当位，宜含光以守正也。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>六三以阴居阳，非正之地，若逞其章，则失其贞。惟含章守正，俟时而发，乃吉。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>含章，谓有文明之德而不显。以阴处阳，不当位，故宜含蓄而守正。</code></p>
-</li>
-</ul>
-<h2 id="六四"><a href="#六四" class="headerlink" title="六四"></a>六四</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">括囊，无咎无誉。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：括囊无咎，慎不害也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>括囊</strong> ： 括，扎紧、束缚、系紧、封闭； 囊，袋子、口袋。扎紧口袋，引申为 <strong>谨慎收敛自身的言行、才华、欲望，不轻易显露、不随意行动、不妄言、不妄动</strong></li>
-</ul>
-<p>六四爻，阴爻居阴位（得位），处于 <strong>上卦初位、临近九五君位的敏感地带</strong> ，上接乾卦核心（九五阳爻，象征君权、刚健主导者），下承下卦辅助（六三阴爻，象征基层力量），是上（君）传下（臣）达的 权力缓冲带 与 矛盾焦点区。在高危环境中，唯有收敛言行、不妄动不张扬（慎），才能 无咎（避祸），哪怕牺牲 荣誉（无誉）</p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>括囊者，闭藏也。处阴柔之地，不可以自进，宜守闭藏，则无咎也。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>以阴居阴，近尊位，若有所施，则必害也。唯括囊而不施，谨慎自守，故无咎而已。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>括囊，闭藏也。六四以阴居阴，近乎六五，若妄动则害，守闭藏则无咎，然无誉也。</code></p>
-</li>
-</ul>
-<h2 id="六五"><a href="#六五" class="headerlink" title="六五"></a>六五</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">黄裳，元吉。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：黄裳元吉，文在中也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>黄裳</strong> ： 黄，中央正色、五行居中属土，象 中和；裳，下裙、下装，古人 <strong>上衣下裳</strong> ，衣 象征 在上的尊贵者（如君王穿的冕服），裳 象征 在下的辅助者（如臣子穿的下裳）；象 谦下承上、承顺、不越权</li>
-<li><strong>文</strong> ： 坤的柔顺文德（柔顺、包容、协调、承正），与 武（刚健、武力、开创） 相对。</li>
-</ul>
-<p>六五爻 阴爻居阳位，位尊得中不得正，在坤卦，阴居君位（天子、元首），正是 <strong>以柔居尊</strong> 之典型，既中（居中守正，不偏不倚）且下（谦下承上，不居高位），五虽居 尊位，却仍是 坤卦的柔顺角色（辅助者），而非 乾卦的刚健主导者（决策者），承顺正道，故大吉。坤之六五与乾之九五同为 君位 ，而一刚一柔</p>
-<p>柔顺力量（阴）处于 <strong>尊位而不骄、承正而不越</strong> 的理想状态，以居中守下的文德，承顺刚健正道，最终实现 <strong>元吉</strong></p>
-<p><strong>文德在中</strong> ，能以 坤之文德（柔顺、包容、协调、承正）居中守正，元吉。</p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>黄，中色也。裳，下服也。处尊位而能中正谦下，故元吉也。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>居尊位而能下服，以中正之德自处，柔顺不失其正，故大吉。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>黄，中之色；裳，下之服。居尊位而能中正谦下，柔顺以治，元吉。</code></p>
-</li>
-</ul>
-<h2 id="上六"><a href="#上六" class="headerlink" title="上六"></a>上六</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">龙战于野，其血玄黄。</span><br></pre></td></tr></table></figure>
-
-<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：龙战于野，其道穷也。</span><br></pre></td></tr></table></figure>
-
-<ul>
-<li><strong>龙战于野</strong> ： 龙，指 乾之龙（刚健力量） 与 坤之龙（过度发展的阴柔力量） 的对立，象征 阴阳两气 相互争斗。野 是 不受约束的开阔之地，象征 冲突脱离 有序框架（如朝堂、规矩），进入 无规则的混乱状态</li>
-<li><strong>其血玄黄</strong> ： 玄，天色；黄，地色。天地（阴阳、乾坤）交战，其血玄黄，象征两败俱伤，同归于尽。</li>
-<li><strong>其道穷也</strong> ： 阴柔之道（坤之道，柔顺承正（乾的刚健正道））至此而极尽，要么毁灭要么转化（为阳），象征物极必反，阴极阳生。</li>
-</ul>
-<p>上六是坤卦最上（最后）一爻，阴爻居阴位，已到极处。象征 <strong>柔顺力量（坤）过度积累，突破 承顺正道 的边界，与刚健力量（乾）正面冲突</strong> 的凶险状态。任何力量过度发展而失度，终将突破平衡（中），引发毁灭性冲突。</p>
-<p>坤卦六爻皆阴，到了上六爻，阴气至极（上无可上，阴盛无制），已失坤之道（承顺正道），阴盛而与阳斗。与 乾卦 上九 <code>亢龙有悔</code> 一刚一柔，都说明 过犹不及，盛极必衰 的道理。</p>
-<p><strong>古人注解</strong> ：</p>
-<ul>
-<li><p>王弼</p>
-<p><code>阴极而与阳战，非其道也，故穷。</code></p>
-</li>
-<li><p>程颐</p>
-<p>  <code>坤道纯阴，至上六而极。阴盛则必与阳争，争则伤，故曰‘龙战于野，其血玄黄’。</code></p>
-</li>
-<li><p>朱熹</p>
-<p>  <code>六爻皆阴，至上而穷，阴盛与阳争，故有此象。</code></p>
-</li>
-</ul>
-]]></content>
-      <categories>
-        <category>易学</category>
-      </categories>
-  </entry>
-  <entry>
     <title>六十四卦之雷地豫</title>
     <url>/20250926132040/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="雷地豫"><a href="#雷地豫" class="headerlink" title="雷地豫"></a>雷地豫</h1><p><img src="https://i.0920811.xyz/img_356.png"></p>
@@ -39929,6 +39952,190 @@ width: 20%;
       </categories>
   </entry>
   <entry>
+    <title>六十四卦之坤为地</title>
+    <url>/20250829163229/</url>
+    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="坤为地"><a href="#坤为地" class="headerlink" title="坤为地"></a>坤为地</h1><p><img src="https://i.0920811.xyz/img_342.png"></p>
+<p><strong>坤</strong> 是《周易》第二卦，纯阴之卦，是与 <strong>乾（刚健主动）</strong> 纯阳相对的 <strong>柔顺承正</strong> 之卦，象征 <strong>地的包容承载、阴的柔顺和辅助</strong></p>
+<figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">坤。元，亨，利牝马之贞。君子有攸往，先迷后得主。利西南得朋，东北丧朋。安贞，吉。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>彖</span></figcaption><table><tr><td class="code"><pre><span class="line">彖曰： 至哉坤元，万物资生，乃顺承天。坤厚载物，德合无疆。含弘光大，品物咸亨。牝马地类，行地无疆，柔顺利贞。君子攸行，先迷失道，后顺得常。西南得朋，乃于类行；东北丧朋，乃终有庆。安贞之吉，应地无疆。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：地势坤，君子以厚德载物。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>元，亨</strong> ： 和 <strong><a href="https://0920811.xyz/20250828163229/#乾为天">乾卦的 <code>元，亨</code> 相同</a>，坤 也具备 元亨 之德，但 乾 是主动（刚健）开创，坤 是主动承载顺从（承正）乾道</strong> 。</li>
+<li><strong>牝马之贞</strong> ： 母马。牝马性柔而健，行地无疆，又能顺随牡马（指公马，象征 乾道）而不自为主；用此象来指示 <strong>阴之正</strong> ，即 <strong>柔顺利贞</strong> 之德。 <strong>阴爻宜固守柔顺，则吉（贞、正）。</strong></li>
+<li><strong>攸往</strong> ： 攸，虚词，本义是 所、之所，表示 地方、处所、行为的对象。往，去、行动。攸往，通常表示 <strong>有所行（动）、有所作为、追求目标</strong></li>
+<li><strong>先迷后得主</strong> ： 主动为先则迷，顺道为后则得主（乾为主，坤为从）。言 <strong>阴之道 宜后不宜先</strong> 。 <strong>坤的 行动价值，在于 让正道的力量通过自身的承顺得以落地，而非主导先行</strong></li>
+<li><strong>利西南得朋，东北丧朋</strong> ： 朋，朋友、同伴、同类、志同道合者。 <strong>后天八卦中，坤主西南，为阴，象征和自己同属性（类）得朋；艮主东北，为阳，象征和自己不同属性（类）得朋</strong> 。往西南，会和志同道合者（朋，顺同类）共同协作，有利；往东北，不会有同伴（丧朋），但是会得主（得君者，臣之庆；得亲者，子之庆；得夫者，妇之庆。庆者，未有不离其朋而得者也），也是非常吉利。</li>
+<li><strong>安贞</strong> ： 安于正道（柔顺承载、辅助）、守正（柔顺之正）</li>
+<li><strong>地势坤</strong> ： 象征 地 之厚重、无边无际、高下相承、承载包容万物</li>
+</ul>
+<p><strong>乾坤如车之两轮、鸟之双翼，缺一则无法成事</strong> ：</p>
+<ul>
+<li><strong>乾为创始，坤为成终</strong> ，没有坤的 承载，乾的 开创 将毫无意义；没有乾的 引领，坤的 承载 将毫无方向，二者 相生相济，共同构成 生生不息的宇宙与人事规律</li>
+<li><strong>乾主知，坤主行</strong></li>
+<li><strong>乾为天，坤为地。乾坤并建，宇宙始备</strong></li>
+<li><strong>有乾无坤，则躁进而难久；有坤无乾，则寡断而失机。</strong></li>
+</ul>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>坤之德，顺以承乾，故利牝马之贞。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>坤之道，唯在承乾而已。坤若自为主，则迷而无所适。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>坤以顺承为体，故利牝马之贞。安于顺从，厚德以载物，则吉。</code></p>
+</li>
+</ul>
+<h2 id="初六"><a href="#初六" class="headerlink" title="初六"></a>初六</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">履霜，坚冰至。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：履霜坚冰，阴始凝也。驯致其道，至坚冰也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>履霜</strong> ： 履，踩、踏、接触。霜，薄寒之征，象征 <strong>阴柔力量的初始形态</strong> ，可指代 <strong>不利因素、负面趋势、潜在风险</strong></li>
+<li><strong>坚冰至</strong> ： 君子见微知著，履霜而知坚冰将至，象征 <strong>对初始微小的不利趋势（征兆）要 主动关注，警觉、不轻视，如此才能防微杜渐；初始微小的不利征兆，若不阻断，必然发展为重大危机</strong></li>
+<li><strong>阴始凝也</strong> ： 不利因素、消极趋势刚开始聚集。 <strong>阴始凝，是履霜、将至坚冰的因</strong> 。象征 <strong>负面力量从无到有，且开始主动聚集</strong></li>
+<li><strong>驯致其道，至坚冰也</strong> ： 驯，顺从、遵循、顺而渐（循序渐进）。 <strong>坚冰至</strong> 不是 突然发生的意外，而是负面因素遵循 <strong>渐进积累的发展</strong> 规律，逐步发展的必然结果。揭示了 <strong>微小隐患 → 渐进积累 → 重大危机</strong> 的规律，如 <strong>千丈之堤，以蝼蚁之穴溃</strong></li>
+</ul>
+<p><strong>初六为坤卦最下（初爻、下位），阴爻居阳位（不得位），一阴始生，位（下位）卑且弱，却正是阴气发动之端（初爻为 起点，对应事物发展的初始阶段，微小却关键），阴爻位不当，暗示 微而不正（阴的特质 柔缓、隐蔽、不张扬，易被忽视） 的萌芽最易被忽视</strong> 。需要警觉</p>
+<p><strong>初爻的 始，决定了此时 问题干预成本最低（阴始凝），若任由不利因素继续发展（驯致其道），必将造成重大危机（至坚冰），再去解决就需要付出更大代价</strong> ，初六的预警，本质是 <strong>在成本最低的阶段，解决最根本的问题</strong></p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>阴始凝也。履霜则知坚冰之将至，以微知著也。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>初六为阴之始，阴虽微，然不可忽；观其始，则可以知其终。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>阴之始凝，履霜则知坚冰之将至。君子见微而知著，防患于未然。</code></p>
+</li>
+</ul>
+<h2 id="六二"><a href="#六二" class="headerlink" title="六二"></a>六二</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">直，方，大，不习无不利。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：六二之动，直以方也；不习无不利，地道光也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>直，方，大</strong> ： 直，正直、内质刚正、柔顺承道的本真无妄。方，方正、守规矩、不偏倚（有准则、有边界）、坚守原则。大，无局限、能承载、包容无界的格局（有容乃大），承坤卦 <strong>大</strong> 德</li>
+<li><strong>不习无不利</strong> ： 习，本意为 学习、练习、修习，这里引申为刻意造作、违背本质的修饰。 <strong>不习无不利</strong> 指 <strong>无需刻意修饰、顺应坤德本真，包容承载万物，自然无往不利</strong></li>
+<li><strong>地道光也</strong> ： 地道，指 <strong>坤的根本规律（包容承载、柔顺承正）</strong> ；光，彰显光大、广大而明。</li>
+</ul>
+<p>六二爻，阴爻居阴位，得中得正，位在 <strong>内卦</strong> 之中，为坤之正主，是坤卦中最契合 <strong>地道本真（包容承载、柔顺承正）</strong> 的爻位，象征 <strong>柔顺力量达到 中正纯粹、自然天成 的境界</strong> ，故其德圆满， <strong>不习无不利</strong> （契合地道本真，无需刻意修饰，自然彰显价值光辉）</p>
+<p>直，方，大也是地得特性，古人认为天圆地方，地是方得，是直得，是广大得。</p>
+<p>六爻卦（重卦、六十四卦）中每个卦都有最主要得一爻，称为 <strong>卦主（一卦之主），也称作 主爻</strong> 。每卦包含 <strong>天（上、五爻）、地（初、二爻）、人（三、四爻），称为三才</strong> 。乾卦是天，九五为天位，是乾本位，是主爻（卦主）。坤卦是地，六二是地位，是坤本位，是主爻（卦主），最能代表地得特性。</p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>直者，不枉曲；方者，不偏倚；大者，无所不包也。不习而利者，性自然也。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>六二中正，以阴居阴，尽地之道，直方广大，不待勉强而然，故无不利。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>六二之德，直以方，大而无私，不待习而成，乃地道之光也。</code></p>
+</li>
+</ul>
+<h2 id="六三"><a href="#六三" class="headerlink" title="六三"></a>六三</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">含章可贞。或从王事，无成有终。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：含章可贞，以时发也；或从王事，知光大也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>含章</strong> ： 章，文采、才美、美德、才能； 含，包容、内含、藏而不露。 <strong>拥有才华却不刻意显露，如同美玉藏于石中，不轻易示人</strong></li>
+<li><strong>可贞</strong> ： 贞，守正、坚守正道、坚守原则。 <strong>坚守正道不违背原则、不放弃底线</strong></li>
+<li><strong>无成有终</strong> ： 无成，不是没有成就，而是 若从（以辅助者、实行者的角色，非主导者）王事，事成而不居功（不将成就归于自身）、不自傲，必能有好结果。</li>
+<li><strong>知光大也</strong> ： 知，智慧、学识。</li>
+</ul>
+<p>六三爻处 <strong>下卦终位，上接六四的临界位置</strong> ，已离田而尚未登天（未至四、五），阴爻居阳位，位不当，故 <strong>含而不敢先</strong> ；然紧邻外卦，才美已具（才华待显、辅助上位）。才美已盛而位未正，宜 <strong>隐藏锋芒而守正（含章可贞），待时而出，若从（顺应、跟随而非主导）王事，要以辅助者的角色行事，不居功（无成有终）</strong></p>
+<p><strong>或从王事，无成有终</strong> 的关键在于 <strong>从和无成</strong> ，要认清自己的位置和角色，以辅助者、实行者的角色，非主导者的角色辅助君主，彰显 坤 的特性。 <strong>无成</strong> 并非 <strong>否定个人价值，而是认清辅助者的定位，不居功、不自傲，这是 六三爻 在位不当的环境下 善终的关键</strong></p>
+<p><strong>含章可贞，以时发也</strong> ，含章并非 无所作为、消极避世，而是要在合适的时机（以时发，因势而发）显露才华（或从王事）。 <strong>含章可贞 是 以时发也 的前提和准备，以时发 是 含章可贞的 目的</strong> 。 <strong>时 指位势适配的时机，如 王事 需要辅助、自身位势安全时</strong></p>
+<p><strong>或从王事，知光大也</strong> ，到了合适的时机，可以从王事，其智慧才学（章）光大的表现。</p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>章之为德，明也。含章者，不显其明也。以阴居阳，处不当位，宜含光以守正也。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>六三以阴居阳，非正之地，若逞其章，则失其贞。惟含章守正，俟时而发，乃吉。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>含章，谓有文明之德而不显。以阴处阳，不当位，故宜含蓄而守正。</code></p>
+</li>
+</ul>
+<h2 id="六四"><a href="#六四" class="headerlink" title="六四"></a>六四</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">括囊，无咎无誉。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：括囊无咎，慎不害也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>括囊</strong> ： 括，扎紧、束缚、系紧、封闭； 囊，袋子、口袋。扎紧口袋，引申为 <strong>谨慎收敛自身的言行、才华、欲望，不轻易显露、不随意行动、不妄言、不妄动</strong></li>
+</ul>
+<p>六四爻，阴爻居阴位（得位），处于 <strong>上卦初位、临近九五君位的敏感地带</strong> ，上接乾卦核心（九五阳爻，象征君权、刚健主导者），下承下卦辅助（六三阴爻，象征基层力量），是上（君）传下（臣）达的 权力缓冲带 与 矛盾焦点区。在高危环境中，唯有收敛言行、不妄动不张扬（慎），才能 无咎（避祸），哪怕牺牲 荣誉（无誉）</p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>括囊者，闭藏也。处阴柔之地，不可以自进，宜守闭藏，则无咎也。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>以阴居阴，近尊位，若有所施，则必害也。唯括囊而不施，谨慎自守，故无咎而已。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>括囊，闭藏也。六四以阴居阴，近乎六五，若妄动则害，守闭藏则无咎，然无誉也。</code></p>
+</li>
+</ul>
+<h2 id="六五"><a href="#六五" class="headerlink" title="六五"></a>六五</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">黄裳，元吉。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：黄裳元吉，文在中也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>黄裳</strong> ： 黄，中央正色、五行居中属土，象 中和；裳，下裙、下装，古人 <strong>上衣下裳</strong> ，衣 象征 在上的尊贵者（如君王穿的冕服），裳 象征 在下的辅助者（如臣子穿的下裳）；象 谦下承上、承顺、不越权</li>
+<li><strong>文</strong> ： 坤的柔顺文德（柔顺、包容、协调、承正），与 武（刚健、武力、开创） 相对。</li>
+</ul>
+<p>六五爻 阴爻居阳位，位尊得中不得正，在坤卦，阴居君位（天子、元首），正是 <strong>以柔居尊</strong> 之典型，既中（居中守正，不偏不倚）且下（谦下承上，不居高位），五虽居 尊位，却仍是 坤卦的柔顺角色（辅助者），而非 乾卦的刚健主导者（决策者），承顺正道，故大吉。坤之六五与乾之九五同为 君位 ，而一刚一柔</p>
+<p>柔顺力量（阴）处于 <strong>尊位而不骄、承正而不越</strong> 的理想状态，以居中守下的文德，承顺刚健正道，最终实现 <strong>元吉</strong></p>
+<p><strong>文德在中</strong> ，能以 坤之文德（柔顺、包容、协调、承正）居中守正，元吉。</p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>黄，中色也。裳，下服也。处尊位而能中正谦下，故元吉也。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>居尊位而能下服，以中正之德自处，柔顺不失其正，故大吉。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>黄，中之色；裳，下之服。居尊位而能中正谦下，柔顺以治，元吉。</code></p>
+</li>
+</ul>
+<h2 id="上六"><a href="#上六" class="headerlink" title="上六"></a>上六</h2><figure class="highlight text"><figcaption><span>易</span></figcaption><table><tr><td class="code"><pre><span class="line">龙战于野，其血玄黄。</span><br></pre></td></tr></table></figure>
+
+<figure class="highlight text"><figcaption><span>象</span></figcaption><table><tr><td class="code"><pre><span class="line">象曰：龙战于野，其道穷也。</span><br></pre></td></tr></table></figure>
+
+<ul>
+<li><strong>龙战于野</strong> ： 龙，指 乾之龙（刚健力量） 与 坤之龙（过度发展的阴柔力量） 的对立，象征 阴阳两气 相互争斗。野 是 不受约束的开阔之地，象征 冲突脱离 有序框架（如朝堂、规矩），进入 无规则的混乱状态</li>
+<li><strong>其血玄黄</strong> ： 玄，天色；黄，地色。天地（阴阳、乾坤）交战，其血玄黄，象征两败俱伤，同归于尽。</li>
+<li><strong>其道穷也</strong> ： 阴柔之道（坤之道，柔顺承正（乾的刚健正道））至此而极尽，要么毁灭要么转化（为阳），象征物极必反，阴极阳生。</li>
+</ul>
+<p>上六是坤卦最上（最后）一爻，阴爻居阴位，已到极处。象征 <strong>柔顺力量（坤）过度积累，突破 承顺正道 的边界，与刚健力量（乾）正面冲突</strong> 的凶险状态。任何力量过度发展而失度，终将突破平衡（中），引发毁灭性冲突。</p>
+<p>坤卦六爻皆阴，到了上六爻，阴气至极（上无可上，阴盛无制），已失坤之道（承顺正道），阴盛而与阳斗。与 乾卦 上九 <code>亢龙有悔</code> 一刚一柔，都说明 过犹不及，盛极必衰 的道理。</p>
+<p><strong>古人注解</strong> ：</p>
+<ul>
+<li><p>王弼</p>
+<p><code>阴极而与阳战，非其道也，故穷。</code></p>
+</li>
+<li><p>程颐</p>
+<p>  <code>坤道纯阴，至上六而极。阴盛则必与阳争，争则伤，故曰‘龙战于野，其血玄黄’。</code></p>
+</li>
+<li><p>朱熹</p>
+<p>  <code>六爻皆阴，至上而穷，阴盛与阳争，故有此象。</code></p>
+</li>
+</ul>
+]]></content>
+      <categories>
+        <category>易学</category>
+      </categories>
+  </entry>
+  <entry>
     <title>六十四卦之天山遁</title>
     <url>/20251122162040/</url>
     <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="天山遁"><a href="#天山遁" class="headerlink" title="天山遁"></a>天山遁</h1><p><img src="https://i.0920811.xyz/img_378.png"></p>
@@ -41745,213 +41952,6 @@ width: 20%;
 <li><strong>是否绑定了 Templates</strong> ，如果没有模版，就没有抓取项（Items），Zabbix Server 不会被动去抓取主机指标</li>
 <li><strong>Interfaces</strong> 配置是否正确</li>
 </ul>
-]]></content>
-      <categories>
-        <category>Linux</category>
-      </categories>
-      <tags>
-        <tag>Linux</tag>
-      </tags>
-  </entry>
-  <entry>
-    <title>Linux bash 常用操作</title>
-    <url>/20240816112002/</url>
-    <content><![CDATA[<link rel="stylesheet" type="text/css" href="https://cdn.jsdelivr.net/hint.css/2.4.1/hint.min.css"><h1 id="bash-快捷键"><a href="#bash-快捷键" class="headerlink" title="bash 快捷键"></a>bash 快捷键</h1><p><code>bash</code> 常用的快捷键总结</p>
-<h2 id="删除类快捷键"><a href="#删除类快捷键" class="headerlink" title="删除类快捷键"></a>删除类快捷键</h2><table>
-<thead>
-<tr>
-<th>快捷键</th>
-<th>功能</th>
-<th>示例</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>Ctrl + D</code></td>
-<td>删除光标右侧的一个字符，等于 <code>Delete</code> 键</td>
-<td></td>
-</tr>
-<tr>
-<td><code>Ctrl + H</code></td>
-<td>删除光标左侧的一个字符，等于 <code>Backspace</code> 键</td>
-<td></td>
-</tr>
-<tr>
-<td><code>Ctrl + K</code></td>
-<td>删除从光标位置到行尾的所有字符。</td>
-<td></td>
-</tr>
-<tr>
-<td><code>Ctrl + U</code></td>
-<td>删除从光标位置到行首的所有字符。</td>
-<td></td>
-</tr>
-<tr>
-<td><code>Ctrl + W</code></td>
-<td>删除光标左侧的一个单词（以空格为分隔）。</td>
-<td></td>
-</tr>
-<tr>
-<td><code>Alt + D</code></td>
-<td>删除光标右侧的一个单词。（空格，下划线，点分割）</td>
-<td></td>
-</tr>
-<tr>
-<td><code>Ctrl + C</code></td>
-<td>删除整行</td>
-<td></td>
-</tr>
-</tbody></table>
-<h2 id="定位类快捷键"><a href="#定位类快捷键" class="headerlink" title="定位类快捷键"></a>定位类快捷键</h2><table>
-<thead>
-<tr>
-<th>快捷键</th>
-<th>功能</th>
-<th>示例</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>Ctrl + F</code></td>
-<td>向前挪动一个字符 ，等于 右箭头 <code>-&gt;</code></td>
-<td></td>
-</tr>
-<tr>
-<td><code>Ctrl + B</code></td>
-<td>向后挪动一个字符  ，等于 左箭头 <code>&lt;-</code></td>
-<td></td>
-</tr>
-<tr>
-<td><code>Alt + F</code></td>
-<td>向前挪动一个 word</td>
-<td></td>
-</tr>
-<tr>
-<td><code>Alt + B</code></td>
-<td>向后挪动一个 word              。</td>
-<td></td>
-</tr>
-<tr>
-<td><code>Ctrl + A</code></td>
-<td>跳到行首。</td>
-<td></td>
-</tr>
-<tr>
-<td><code>Ctrl + E</code></td>
-<td>跳到行尾。</td>
-<td></td>
-</tr>
-</tbody></table>
-<h2 id="Recall-类快捷键"><a href="#Recall-类快捷键" class="headerlink" title="Recall 类快捷键"></a>Recall 类快捷键</h2><p><code>bash</code> 中执行过的命令都保存在了历史记录中，可以通过 <code>history</code> 命令查看。为了快速重新执行或者修改之前的命令并执行， <code>bash</code> 提供了以下快捷键</p>
-<table>
-<thead>
-<tr>
-<th>快捷键</th>
-<th>功能</th>
-<th>示例</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>Ctrl + R</code></td>
-<td>搜索 <code>history</code> 中 <strong>最后一个</strong> 匹配的命令</td>
-<td></td>
-</tr>
-<tr>
-<td><code>Alt + P</code></td>
-<td>搜索 <code>history</code> 中 <strong>最常使用</strong> 的命令</td>
-<td></td>
-</tr>
-<tr>
-<td><code>!100</code></td>
-<td>重新执行 <code>history</code> 中的第 100 号的命令，无确认，会立即执行</td>
-<td></td>
-</tr>
-<tr>
-<td><code>!!</code></td>
-<td>重新执行 <code>history</code> 中的 <strong>最后一个</strong> 命令，无确认，会立即执行</td>
-<td></td>
-</tr>
-</tbody></table>
-<h1 id="bash-环境变量"><a href="#bash-环境变量" class="headerlink" title="bash 环境变量"></a>bash 环境变量</h1><p><code>shell</code> 中的环境变量大体可以分为以下几种：</p>
-<ul>
-<li><p><code>Local Variables</code> : 当前 Shell 中的 <strong>所有的本地变量（ <code>Local Variables</code> ）</strong> ，要查看所有的 本地变量（ <code>Local Variables</code> ），可以使用以下命令：</p>
-<ul>
-<li><code>set</code></li>
-<li><code>declare</code></li>
-</ul>
-  <figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">set</span> | more</span></span><br><span class="line">BASH=/bin/bash</span><br><span class="line">BASHOPTS=checkwinsize:cmdhist:complete_fullquote:expand_aliases:extglob:extquote:force_fignore:globasciiranges:histappend:interactive_comments:progcomp:promptvars:sour</span><br><span class="line">cepath</span><br><span class="line">BASH_ALIASES=()</span><br><span class="line">BASH_ARGC=([0]=&quot;0&quot;)</span><br><span class="line">BASH_ARGV=()</span><br><span class="line">...</span><br></pre></td></tr></table></figure>
-</li>
-<li><p><code>Environment Variables</code> ： 本地变量（ <code>Local Variables</code> ）的一部分子集（ <code>subset</code> ）被稱為 <strong>环境变量（ <code>Environment Variables</code> ）</strong> ， <strong>环境变量（ <code>Environment Variables</code> ）</strong> 会被导入到任何从当前 Shell 启动的新的 Shell，要查看 <strong>环境变量（ <code>Environment Variables</code> ）</strong> ，使用以下命令</p>
-<ul>
-<li><code>env</code></li>
-<li><code>printenv</code></li>
-</ul>
-  <figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">env</span></span></span><br><span class="line">SHELL=/bin/bash</span><br><span class="line">SESSION_MANAGER=local/U-3TSDMAL9IVFAQ:@/tmp/.ICE-unix/3396,unix/U-3TSDMAL9IVFAQ:/tmp/.ICE-unix/3396</span><br><span class="line">QT_ACCESSIBILITY=1</span><br><span class="line">COLORTERM=truecolor</span><br><span class="line">XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg</span><br><span class="line">SSH_AGENT_LAUNCHER=gnome-keyring</span><br><span class="line">XDG_MENU_PREFIX=gnome-</span><br><span class="line">GNOME_DESKTOP_SESSION_ID=this-is-deprecated</span><br><span class="line">GTK_IM_MODULE=fcitx</span><br><span class="line">LANGUAGE=en</span><br><span class="line">LC_ADDRESS=en_US.UTF-8</span><br><span class="line">GNOME_SHELL_SESSION_MODE=ubuntu</span><br><span class="line">LC_NAME=en_US.UTF-8</span><br><span class="line">SSH_AUTH_SOCK=/run/user/408001114/keyring/ssh</span><br><span class="line">XMODIFIERS=@im=fcitx</span><br><span class="line">DESKTOP_SESSION=ubuntu</span><br><span class="line">LC_MONETARY=en_US.UTF-8</span><br><span class="line">GTK_MODULES=gail:atk-bridge</span><br><span class="line">DBUS_STARTER_BUS_TYPE=session</span><br><span class="line">...</span><br></pre></td></tr></table></figure>
-
-<p>  查看单个变量</p>
-  <figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">echo</span> <span class="variable">$PATH</span></span> </span><br><span class="line">/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/snap/bin</span><br><span class="line"></span><br></pre></td></tr></table></figure></li>
-</ul>
-<p><strong><code>bash</code> 常用环境变量</strong> ：</p>
-<table>
-<thead>
-<tr>
-<th>环境变量</th>
-<th>功能</th>
-<th>示例</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>PATH</code></td>
-<td>可执行文件查找路径变量。<br/> <strong>查找顺序从左向右，找到即停止</strong></td>
-<td><code>$ echo $PATH</code> <br/> <code>/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/snap/bin</code></td>
-</tr>
-<tr>
-<td><code>PS1</code> <br/> <code>PS[234]</code></td>
-<td><code>PS1</code> 环境变量定义了 <code>bash</code> 中的命令后提示符包含的内容<br/>定义中支持的元字符可以查看 <code>man bash</code> 手册</td>
-<td><code>PS1=&quot;[\u@\h \W]\\$</code></td>
-</tr>
-</tbody></table>
-<h2 id="bash-命令查找优先级"><a href="#bash-命令查找优先级" class="headerlink" title="bash 命令查找优先级"></a>bash 命令查找优先级</h2><p><code>bash</code> 中命令执行优先顺序如下：</p>
-<ul>
-<li><strong>Aliases</strong> ： 由 <code>alias</code> 命令配置的命令别名。</li>
-<li><strong>Shell 预留的关键字</strong> ： 主要是 Shell 编程中会用到的关键字，如 <code>do</code> 、 <code>while</code> 、 <code>case</code> 、 <code>else</code> 等。</li>
-<li><strong>Built-in  Command</strong> ： shell 内嵌的命令，如 <code>cd</code> 、 <code>echo</code> 等</li>
-<li><strong>Filesystem Command</strong> ： 环境变量 <code>PATH</code> 中的命令。</li>
-</ul>
-<p>要查找命令所在位置，可以使用 <code>type</code> 和 <code>which</code> 命令</p>
-<figure class="highlight shell"><table><tr><td class="code"><pre><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">type</span> bash</span></span><br><span class="line">bash is /usr/bin/bash</span><br><span class="line"><span class="meta prompt_"></span></span><br><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">which</span> bash</span></span><br><span class="line">/usr/bin/bash</span><br><span class="line"><span class="meta prompt_"></span></span><br><span class="line"><span class="meta prompt_">$ </span><span class="language-bash"><span class="built_in">type</span> -a <span class="built_in">ls</span></span></span><br><span class="line">ls is aliased to `ls --color=auto&#x27;</span><br><span class="line">ls is /usr/bin/ls</span><br><span class="line">ls is /bin/ls</span><br><span class="line"></span><br></pre></td></tr></table></figure>
-
-<blockquote>
-<p>如果要查找命令所在的所有位置，可以使用 <code>type -a ls</code> ，如上所示，这会显示 <code>ls</code> 命令所在的所有位置</p>
-</blockquote>
-<h2 id="bash-环境变量配置优先级"><a href="#bash-环境变量配置优先级" class="headerlink" title="bash 环境变量配置优先级"></a>bash 环境变量配置优先级</h2><p>Linux 系统中的多个配置文件中可以配置环境变量，其中有些会针对所有的用户和 <code>shell</code> 生效，有些只会针对特定的用户生效。</p>
-<p>以下表格中列出了常用的环境变量的配置文件：</p>
-<table>
-<thead>
-<tr>
-<th>File</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>/etc/profile</code></td>
-<td><strong>此配置中的环境变量对所有用户生效，在用户登陆时为其配置环境变量</strong> ，它一般会加载（包含） <code>/etc/profile.d</code> 中的配置</td>
-</tr>
-<tr>
-<td><code>/etc/bashrc</code></td>
-<td><strong>此配置中的环境变量针对所有的 shell 生效，每次打开一个 <code>bash</code> 时会执行</strong> ，一般会设置包括 <strong>登陆提示</strong> 、 <strong><code>alias</code></strong> 等</td>
-</tr>
-<tr>
-<td><code>~/.bash_profile</code></td>
-<td><strong>此配置中的环境变量对 <code>当前登陆</code> 用户生效，仅在用户登陆时为其配置环境变量</strong> ，一般会加载 <code>~/.bashrc</code> 文件</td>
-</tr>
-<tr>
-<td><code>~/.bashrc</code></td>
-<td><strong>此配置中的环境变量针对 <code>当前登陆</code> 的用户 <code>bash</code> 生效，并在用户打开每个新的 <code>bash</code> 时执行</strong></td>
-</tr>
-<tr>
-<td><code>~/.bash_logout</code></td>
-<td><strong>此配置中的环境变量对 <code>当前登陆</code> 用户生效，仅在 <code>当前登陆用户登出（logout）</code> 时执行</strong></td>
-</tr>
-</tbody></table>
 ]]></content>
       <categories>
         <category>Linux</category>
